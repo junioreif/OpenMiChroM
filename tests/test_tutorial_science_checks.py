@@ -54,6 +54,20 @@ def test_active_notebook_rejects_silently_missing_force():
         exec(code, {"sim": sim, "np": np})
 
 
+@pytest.mark.parametrize("fast,expected_steps", [(True, 60), (False, 530000)])
+def test_staged_active_run_keeps_steps_without_stale_progress(fast, expected_steps):
+    """A short collapse reporter must not keep reporting during production."""
+    path = "Active_Chromosome_Dynamics/Active_Polymer_Tutorial.ipynb"
+    calls = []
+    sim = SimpleNamespace(createSimulation=lambda: None, run=lambda **kwargs: calls.append(kwargs),
+                          getPositions=lambda: np.zeros((10, 3)))
+    namespace = dict(sim=sim, np=np, TUTORIAL_FAST=fast, n=10)
+    exec(cell_source(path, "911faa67f73b"), namespace)
+    exec(cell_source(path, "f46669fe4dbc"), namespace)
+    assert sum(call["nsteps"] for call in calls) == expected_steps
+    assert all(call["report"] is False for call in calls)
+
+
 def test_optimization_uses_one_normalized_target(tmp_path, monkeypatch):
     """Raw counts and missing entries must not leak into either fit target."""
     path = "MiChroM_Optimization/Tutorial_MiChroM_Optimization.ipynb"
