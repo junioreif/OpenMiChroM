@@ -1,5 +1,6 @@
 import ast
 import importlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +29,14 @@ from OpenMiChroM.Optimization import AdamTraining, CustomMiChroMTraining
 )
 def test_public_modules_import(module_name):
     assert importlib.import_module(module_name) is not None
+
+
+def test_package_documentation_and_conda_recipe_versions_agree():
+    root = Path(__file__).resolve().parents[1]
+    conf = (root / "docs/source/conf.py").read_text()
+    recipe = (root / "meta.yaml").read_text()
+    assert re.search(r"^release = ['\"]([^'\"]+)", conf, re.MULTILINE).group(1) == OpenMiChroM.__version__
+    assert re.search(r'\{% set version = "([^"]+)"', recipe).group(1) == OpenMiChroM.__version__
 
 
 def test_analysis_namespace_can_load_without_openmm():

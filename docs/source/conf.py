@@ -28,7 +28,7 @@ author = 'Antonio B. Oliveira Jr. & Vinícius G. Contessoto'
 
 # The full version, including alpha/beta/rc tags
 version = '2.0'
-release = '2.0.0rc1'
+release = '2.0.0rc2'
 
 
 # -- General configuration ---------------------------------------------------

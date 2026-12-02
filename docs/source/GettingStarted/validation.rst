@@ -46,6 +46,11 @@ older PyPI releases do not contain it.
 Developer validation from the repository
 ----------------------------------------
 
+Increment the candidate version when publishing an updated installable
+candidate. Pip's ``--upgrade`` can retain an already installed package when
+the branch archive reports the same version. Keep the package version,
+Sphinx release and Conda recipe version synchronized.
+
 The repository records the integration environment in ``environment.yml``.
 From a fresh clone, create it and install OpenMiChroM in editable mode with:
 
