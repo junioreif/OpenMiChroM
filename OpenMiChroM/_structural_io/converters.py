@@ -28,7 +28,10 @@ from OpenMiChroM._cndb_stream.utils import sort_frame_ids
 from OpenMiChroM._cndb_stream.index import _file_format_metadata
 from OpenMiChroM._cndb_stream.version import validate_format_metadata
 from OpenMiChroM._pdb_fields import validate_pdb_fields
-from OpenMiChroM.Converters import _chain_local_indices, _chain_to_chromosome, _chromosome_to_chain
+from OpenMiChroM.Converters import (
+    _chain_local_indices, _chain_to_chromosome, _chromosome_to_chain,
+    _parse_pdb as _parse_annotated_pdb,
+)
 
 from .detect import detect_structural_file
 from .readers import NDBTextReader
@@ -40,7 +43,7 @@ TYPE_TO_RESIDUE = {
     "B1": "HIS",
     "B2": "LYS",
     "B3": "ARG",
-    "B4": "ARG",
+    "B4": "LEU",
     "NA": "ASN",
     "UN": "GLY",
 }
@@ -50,6 +53,7 @@ RESIDUE_TO_TYPE = {
     "HIS": "B1",
     "LYS": "B2",
     "ARG": "B3",
+    "LEU": "B4",
     "ASN": "NA",
     "GLY": "UN",
 }
@@ -139,14 +143,24 @@ def convert_structure_file(
     if os.path.lexists(output_path) and not overwrite:
         raise FileExistsError(f"Output already exists: {output_path}. Pass overwrite=True to replace it.")
 
-    trajectory_data = _read_structure(input_path, resolved_input, trajectory=trajectory)
-    trajectory_data = _select_structure(
-        trajectory_data,
-        frames=frames,
-        start=start,
-        stop=stop,
-        max_frames=max_frames,
-    )
+    # Validate the budget before opening a parser. HDF5 selection is applied
+    # on disk; the small text parsers require a conservative full-input guard.
+    _check_memory_bytes(0, max_memory_mb=max_memory_mb, allow_large=allow_large)
+    selection = dict(frames=frames, start=start, stop=stop, max_frames=max_frames)
+    if resolved_input in {"cndb", "hdf5", "sw"} and h5py.is_hdf5(input_path):
+        trajectory_data = _read_hdf5(
+            input_path, trajectory=trajectory, **selection,
+            max_memory_mb=max_memory_mb, allow_large=allow_large,
+        )
+    else:
+        _check_text_input_budget(input_path, max_memory_mb=max_memory_mb, allow_large=allow_large)
+        trajectory_data = _read_structure(input_path, resolved_input, trajectory=trajectory)
+        _validate_structure(trajectory_data)
+        # The full text payload must satisfy the budget even when selecting a
+        # small result. Checking only the result would hide parser allocations.
+        _check_memory_budget(trajectory_data, max_memory_mb=max_memory_mb, allow_large=allow_large)
+        trajectory_data = _select_structure(trajectory_data, **selection)
+    _validate_structure(trajectory_data)
     _check_memory_budget(
         trajectory_data,
         max_memory_mb=max_memory_mb,
@@ -220,51 +234,19 @@ def _read_ndb(path: Path) -> StructureTrajectory:
 
 
 def _read_pdb(path: Path) -> StructureTrajectory:
-    frames: "OrderedDict[str, np.ndarray]" = OrderedDict()
-    types: list[str] = []
-    current_frame: str | None = None
-    current_coords: list[list[float]] | None = None
-    current_types: list[str] = []
-
-    def commit() -> None:
-        nonlocal types, current_frame, current_coords, current_types
-        if current_frame is None or current_coords is None:
-            return
-        frames[str(int(current_frame))] = np.array(current_coords, dtype=np.float32)
-        if not types:
-            types = list(current_types)
-
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            record = line[:6].strip()
-            if record == "MODEL":
-                commit()
-                parts = line.split()
-                current_frame = parts[1] if len(parts) > 1 else str(len(frames) + 1)
-                current_coords = []
-                current_types = []
-            elif record in {"ATOM", "HETATM"}:
-                if current_coords is None:
-                    current_frame = str(len(frames) + 1)
-                    current_coords = []
-                    current_types = []
-                atom = _parse_pdb_atom_line(line)
-                current_coords.append([atom["x"], atom["y"], atom["z"]])
-                current_types.append(RESIDUE_TO_TYPE.get(atom["residue"], "UN"))
-            elif record == "ENDMDL":
-                commit()
-                current_frame = None
-                current_coords = None
-                current_types = []
-    commit()
-
-    if not frames:
-        raise ValueError(f"No ATOM/HETATM coordinates were found in PDB file {path}.")
+    # Use the same validated, annotation-aware parser as pdb_to_ndb. Options
+    # such as frames= must not silently select a different type/chain mapping.
+    data = _parse_annotated_pdb(path, resolution=50_000, genomic_start=1,
+                              sigma=0.0, scale=1.0, types=None, loops=None)
     return StructureTrajectory(
-        frames=frames,
-        types=types or ["UN"] * next(iter(frames.values())).shape[0],
-        genomic_positions=_default_genomic_positions(next(iter(frames.values())).shape[0]),
+        frames=OrderedDict((str(frame), coords) for frame, coords in zip(data.frame_ids, data.coordinates)),
+        types=data.types,
+        genomic_positions=data.genomic_intervals,
         title=path.stem,
+        chain_ids=data.chain_ids,
+        chain_indices=data.chain_indices,
+        sigma=data.sigma,
+        loops=data.loops,
     )
 
 
@@ -425,44 +407,135 @@ def _read_text_spacewalk(path: Path) -> StructureTrajectory:
     )
 
 
-def _read_hdf5(path: Path, *, trajectory: str | None) -> StructureTrajectory:
+def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
+               stop=None, max_frames=None, max_memory_mb=512, allow_large=False) -> StructureTrajectory:
+    """Plan and budget the selected arrays before reading coordinate payloads."""
     with h5py.File(path, "r") as h5:
         validate_format_metadata(_file_format_metadata(h5), source=str(path))
         simple_frames = _root_frame_ids(h5)
         if simple_frames:
-            frames = OrderedDict((frame_id, h5[frame_id][()].astype(np.float32, copy=False)) for frame_id in simple_frames)
-            types = _read_types_dataset(h5["types"]) if "types" in h5 else ["UN"] * next(iter(frames.values())).shape[0]
-            return StructureTrajectory(
-                frames=frames,
-                types=types,
-                genomic_positions=next(
-                    (h5[key][()] for key in ("_ndb_genomic_intervals", "genomic_position") if key in h5),
-                    None,
-                ),
-                title=path.stem,
-                chain_ids=h5["_ndb_chain_ids"].asstr()[()].tolist() if "_ndb_chain_ids" in h5 else None,
-                chain_indices=h5["_ndb_chain_indices"][()].tolist() if "_ndb_chain_indices" in h5 else None,
-                sigma=h5["_ndb_sigma"][()] if "_ndb_sigma" in h5 else None,
-                loops=h5["loops"][()] if "loops" in h5 else None,
-            )
-
-        trajectory_names = _nested_trajectory_names(h5)
-        if trajectory_names:
+            group, spatial, frame_ids, title = h5, h5, simple_frames, path.stem
+        else:
+            trajectory_names = _nested_trajectory_names(h5)
+            if not trajectory_names:
+                raise ValueError(f"Unsupported HDF5 structural layout in {path}.")
             selected = _select_trajectory(trajectory_names, trajectory)
             group = h5[selected]
             spatial = group["spatial_position"]
             frame_ids = _group_frame_ids(spatial)
-            frames = OrderedDict((frame_id, spatial[frame_id][()].astype(np.float32, copy=False)) for frame_id in frame_ids)
-            n_beads = next(iter(frames.values())).shape[0] if frames else 0
-            types = _read_types_dataset(group["types"]) if "types" in group else ["UN"] * n_beads
-            genomic = group["genomic_position"][()] if "genomic_position" in group else _default_genomic_positions(n_beads)
-            return StructureTrajectory(
-                frames=frames,
-                types=types,
-                genomic_positions=np.asarray(genomic, dtype=np.int64),
-                title=selected,
-            )
-    raise ValueError(f"Unsupported HDF5 structural layout in {path}.")
+            title = selected
+        if not frame_ids or len({_model_number(key) for key in frame_ids}) != len(frame_ids):
+            raise ValueError("HDF5 coordinate models must have unique numeric identifiers.")
+        n_beads = spatial[frame_ids[0]].shape[0]
+        for frame_id in frame_ids:
+            dataset = spatial[frame_id]
+            if dataset.shape != (n_beads, 3) or dataset.dtype.kind not in "fiu":
+                raise ValueError(f"Invalid coordinate shape or dtype in HDF5 frame {frame_id!r}.")
+        selected_ids = _normalize_frame_selection(frame_ids, frames)
+        if max_frames is not None:
+            if int(max_frames) < 0:
+                raise ValueError("max_frames must be non-negative.")
+            selected_ids = selected_ids[:int(max_frames)]
+        begin, end = _normalize_bead_window(n_beads, start, stop)
+        count = end - begin
+        if not selected_ids or count == 0:
+            raise ValueError("A converted structure must include at least one frame and one bead.")
+
+        # Convert directly in HDF5: do not create an entire source array and
+        # then cast/slice it in NumPy. The selected coordinate dtype is float32.
+        coordinate_bytes = len(selected_ids) * count * 3 * 4
+        _check_memory_bytes(coordinate_bytes, max_memory_mb=max_memory_mb, allow_large=allow_large)
+        metadata_bytes = 0
+
+        def read_beads(name, columns=None):
+            nonlocal metadata_bytes
+            if name not in group:
+                return None
+            dataset = group[name]
+            expected = (n_beads,) if columns is None else (n_beads, columns)
+            if not isinstance(dataset, h5py.Dataset) or dataset.shape != expected:
+                raise ValueError(f"HDF5 metadata {name!r} must have shape {expected}.")
+            estimated = count * (columns or 1) * max(dataset.dtype.itemsize, 8)
+            _check_memory_bytes(coordinate_bytes + metadata_bytes + estimated,
+                                max_memory_mb=max_memory_mb, allow_large=allow_large)
+            if dataset.dtype.kind == "O":
+                string_type = h5py.check_string_dtype(dataset.dtype)
+                if string_type is None or columns is not None:
+                    raise ValueError(f"HDF5 metadata {name!r} must contain scalar numeric values or strings.")
+                # A variable-length dtype's itemsize only describes pointers,
+                # not the string payload. Convert inside HDF5 into bounded
+                # buffers and grow until no entry could have been truncated.
+                # This never materializes an arbitrarily large vlen entry.
+                width = 16
+                while True:
+                    _check_memory_bytes(coordinate_bytes + metadata_bytes + count * width,
+                                        max_memory_mb=max_memory_mb, allow_large=allow_large)
+                    values = dataset.astype(h5py.string_dtype(string_type.encoding, width))[begin:end]
+                    if all(len(value) < width for value in values):
+                        break
+                    del values
+                    width *= 2
+            else:
+                values = dataset[begin:end]
+            metadata_bytes += values.nbytes
+            _check_memory_bytes(coordinate_bytes + metadata_bytes,
+                                max_memory_mb=max_memory_mb, allow_large=allow_large)
+            return values
+
+        types_raw = read_beads("types")
+        if types_raw is None:
+            _check_memory_bytes(coordinate_bytes + metadata_bytes + 2 * count,
+                                max_memory_mb=max_memory_mb, allow_large=allow_large)
+            metadata_bytes += 2 * count
+            types = ["UN"] * count
+        else:
+            types = [_normalize_type_label(v) for v in types_raw]
+        genomic = None
+        for name in ("_ndb_genomic_intervals", "genomic_position"):
+            if name in group:
+                genomic = read_beads(name, 2)
+                break
+        if genomic is None:
+            # Reserve both the resulting intervals and the temporary arange
+            # before generating default metadata for a metadata-free input.
+            _check_memory_bytes(coordinate_bytes + metadata_bytes + 24 * count,
+                                max_memory_mb=max_memory_mb, allow_large=allow_large)
+            genomic = np.empty((count, 2), dtype=np.int64)
+            genomic[:, 0] = np.arange(begin, end, dtype=np.int64)
+            genomic[:, 0] *= 50_000
+            genomic[:, 0] += 1
+            genomic[:, 1] = genomic[:, 0]
+            genomic[:, 1] += 49_999
+            metadata_bytes += genomic.nbytes
+        chain_raw = read_beads("_ndb_chain_ids")
+        chains = [_normalize_type_label(v) for v in chain_raw] if chain_raw is not None else None
+        indices = read_beads("_ndb_chain_indices")
+        sigma = read_beads("_ndb_sigma")
+        loops = None
+        if "loops" in group:
+            dataset = group["loops"]
+            if not isinstance(dataset, h5py.Dataset) or len(dataset.shape) != 2 or dataset.shape[1] != 2:
+                raise ValueError("HDF5 loops must have shape (n_loops, 2).")
+            # Loop metadata is small in supported inputs; reject oversized
+            # metadata before reading it, rather than hiding it behind a slice.
+            loop_bytes = dataset.size * max(dataset.dtype.itemsize, 8)
+            _check_memory_bytes(coordinate_bytes + metadata_bytes + loop_bytes,
+                                max_memory_mb=max_memory_mb, allow_large=allow_large)
+            loops = np.asarray(dataset[()], dtype=np.int64)
+            keep = ((loops > begin) & (loops <= end)).all(axis=1)
+            loops = loops[keep] - begin
+        result = StructureTrajectory(
+            frames=OrderedDict(), types=types, genomic_positions=genomic, title=title,
+            chain_ids=chains, chain_indices=indices.tolist() if indices is not None else None,
+            sigma=sigma, loops=loops,
+        )
+        _check_memory_bytes(coordinate_bytes + _estimated_payload_bytes(result),
+                            max_memory_mb=max_memory_mb, allow_large=allow_large)
+        result.frames = OrderedDict(
+            (frame_id, spatial[frame_id].astype(np.float32)[begin:end, :])
+            for frame_id in selected_ids
+        )
+        return result
 
 
 def _write_cndb(
@@ -486,7 +559,9 @@ def _write_cndb(
         if trajectory.genomic_positions is not None:
             h5.create_dataset("_ndb_genomic_intervals", data=_genomic_positions_or_default(trajectory))
         if trajectory.chain_ids is not None:
-            h5.create_dataset("_ndb_chain_ids", data=np.asarray([chain.encode() for chain in trajectory.chain_ids]))
+            encoded_chains = [chain.encode("utf-8") for chain in trajectory.chain_ids]
+            chain_dtype = h5py.string_dtype("utf-8", max(1, max(map(len, encoded_chains))))
+            h5.create_dataset("_ndb_chain_ids", data=np.asarray(encoded_chains, dtype=chain_dtype))
         if trajectory.chain_indices is not None:
             h5.create_dataset("_ndb_chain_indices", data=trajectory.chain_indices)
         if trajectory.sigma is not None:
@@ -560,18 +635,30 @@ def _write_pdb(
     element = _pdb_element(element)
     validate_pdb_fields(
         (_model_number(frame_id) for frame_id in trajectory.frames),
-        trajectory.frames.values(), range(1, trajectory.n_beads + 1), trajectory.n_beads,
+        trajectory.frames.values(),
+        trajectory.chain_indices or range(1, trajectory.n_beads + 1), trajectory.n_beads,
     )
+    chains = trajectory.chain_ids or ["C1"] * trajectory.n_beads
+    indices = trajectory.chain_indices or _chain_local_indices(chains)
+    ordered_chains = list(dict.fromkeys(chains))
+    alphabet = chain_id + "".join(c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" if c != chain_id)
+    if len(ordered_chains) > len(alphabet):
+        raise ValueError("PDB output supports at most 62 distinct chains.")
+    chain_map = dict(zip(ordered_chains, alphabet))
     with output_path.open("w", encoding="utf-8") as handle:
         handle.write(f"TITLE     {trajectory.title}\n")
+        for chain, character in chain_map.items():
+            handle.write(f"REMARK 900 OPENMICHROM CHAIN {character} {chain}\n")
         for frame_id, coords in trajectory.frames.items():
             handle.write(f"MODEL     {_model_number(frame_id):4d}\n")
             serial = 1
             for bead_index, row in enumerate(np.asarray(coords), start=1):
                 type_label = trajectory.types[bead_index - 1] if bead_index - 1 < len(trajectory.types) else "UN"
                 residue = residue_override or TYPE_TO_RESIDUE.get(type_label, "GLY")
+                character = chain_map[chains[bead_index - 1]]
+                chain_index = indices[bead_index - 1]
                 handle.write(
-                    f"ATOM  {serial:5d} {atom_name:^4s} {residue:>3s} {chain_id:1s}{bead_index:4d}    "
+                    f"ATOM  {serial:5d} {atom_name:^4s} {residue:>3s} {character:1s}{chain_index:4d}    "
                     f"{float(row[0]):8.3f}{float(row[1]):8.3f}{float(row[2]):8.3f}"
                     f"  1.00  0.00          {element:>2s}\n"
                 )
@@ -688,16 +775,31 @@ def _check_memory_budget(
     max_memory_mb: float | None,
     allow_large: bool,
 ) -> None:
+    _check_memory_bytes(_estimated_payload_bytes(trajectory),
+                        max_memory_mb=max_memory_mb, allow_large=allow_large)
+
+
+def _check_memory_bytes(estimated: int, *, max_memory_mb, allow_large: bool) -> None:
+    if max_memory_mb is not None and (not np.isfinite(float(max_memory_mb)) or float(max_memory_mb) < 0):
+        raise ValueError("max_memory_mb must be finite and non-negative, or None.")
     if allow_large or max_memory_mb is None:
         return
-    estimated = _estimated_payload_bytes(trajectory)
     limit = int(float(max_memory_mb) * 1024 * 1024)
     if estimated > limit:
         raise ValueError(
-            "Estimated converted coordinate payload is "
+            "Estimated converted coordinate payload or parser workspace is "
             f"{estimated / 1024 / 1024:.3f} MiB, above max_memory_mb={max_memory_mb}. "
-            "Use frames/start/stop to select a smaller subset or pass allow_large=True."
+            "Use frames/start/stop for HDF5 inputs, or pass allow_large=True. "
+            "Text inputs must fit in full before selection."
         )
+
+
+def _check_text_input_budget(path: Path, *, max_memory_mb, allow_large: bool) -> None:
+    # Text parsers retain Python records as well as coordinate arrays. Use a
+    # conservative full-input workspace estimate BEFORE constructing them.
+    # This is an allocation guard, not a hard bound on Python/HDF5 process RSS.
+    _check_memory_bytes(16 * path.stat().st_size,
+                        max_memory_mb=max_memory_mb, allow_large=allow_large)
 
 
 def _estimated_payload_bytes(trajectory: StructureTrajectory) -> int:
@@ -707,7 +809,26 @@ def _estimated_payload_bytes(trajectory: StructureTrajectory) -> int:
     # Type labels are tiny compared with coordinates, but count them so the
     # estimate remains honest for small fixtures.
     type_bytes = sum(len(label.encode("utf-8")) for label in trajectory.types)
-    return frame_bytes + genomic_bytes + type_bytes
+    metadata_bytes = sum(np.asarray(value).nbytes for value in
+                         (trajectory.chain_indices, trajectory.sigma, trajectory.loops) if value is not None)
+    chain_bytes = sum(len(chain.encode()) for chain in trajectory.chain_ids or [])
+    return frame_bytes + genomic_bytes + type_bytes + metadata_bytes + chain_bytes
+
+
+def _validate_structure(trajectory: StructureTrajectory) -> None:
+    """Reject inconsistent or nonfinite models before writing any output."""
+    n_beads = trajectory.n_beads
+    if not trajectory.frames or not n_beads:
+        raise ValueError("A converted structure must include at least one frame and one bead.")
+    if len({_model_number(key) for key in trajectory.frames}) != len(trajectory.frames):
+        raise ValueError("Coordinate models must have unique numeric identifiers.")
+    for frame_id, coordinates in trajectory.frames.items():
+        if coordinates.shape != (n_beads, 3) or not np.isfinite(coordinates).all():
+            raise ValueError(f"Frame {frame_id!r} must contain {n_beads} finite 3D coordinates.")
+    _genomic_positions_or_default(trajectory)
+    for value in (trajectory.chain_ids, trajectory.chain_indices, trajectory.sigma):
+        if value is not None and len(value) != n_beads:
+            raise ValueError("Per-bead metadata must match the coordinate bead count.")
 
 
 def _resolve_input_format(path: Path, input_format: str) -> str:

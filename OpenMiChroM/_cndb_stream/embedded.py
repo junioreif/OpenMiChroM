@@ -6,6 +6,7 @@ import gzip
 import json
 import posixpath
 import struct
+import time
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,24 @@ class StrictRangeFile:
 
     def close(self) -> None:
         self.closed = True
+
+
+class LimitedMetadataRangeFile(StrictRangeFile):
+    """Bound legacy sidecar header recovery; never download the whole file."""
+
+    def __init__(self, url: str, *, timeout: float = 30.0):
+        super().__init__(url, timeout=timeout)
+        self.requests = 0
+        self.deadline = time.monotonic() + timeout
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = self.deadline - time.monotonic()
+        if (size is None or size < 0 or self.bytes_read + size > 1024 * 1024
+                or self.requests >= 128 or remaining <= 0):
+            raise CNDBIndexError("Legacy dtype recovery exceeded its HDF5 metadata read budget.")
+        self._reader.timeout = remaining
+        self.requests += 1
+        return super().read(size)
 
 
 class BufferedStrictRangeFile:
@@ -357,7 +376,7 @@ class EmbeddedIndexProvider:
             "path": path,
             "frame_id": frame_id,
             "shape": shape,
-            "dtype": dtype.name,
+            "dtype": dtype.str,
             "layout": layout,
             "compression": compression,
             "filters": filters,

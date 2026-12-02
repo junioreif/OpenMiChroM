@@ -1095,46 +1095,32 @@ class MiChroM:
             atol (float, optional):
                 tolerance for force values. If force is less than atol then it is ignored.
 
-        Returns Error if act_seq is not the same length as the sequence file.
+        Requires a loaded structure and an ActiveBrownianIntegrator. Invalid
+        inputs raise an exception rather than continuing without activity.
         """
         
-        try:
-            act_seq=np.asfarray(act_seq)
+        if not hasattr(self, 'N') or not hasattr(self, 'forceDict'):
+            raise ValueError("Load a structure and call setup before adding activity.")
+        if not hasattr(self.integrator, 'corrTime'):
+            raise ValueError("Correlated noise requires an ActiveBrownianIntegrator.")
+        if self.contexted:
+            raise ValueError("Add correlated noise before creating the simulation context.")
+        act_seq = np.asarray(act_seq, dtype=float)
+        if act_seq.shape != (self.N,) or not np.isfinite(act_seq).all() or (act_seq < 0).any():
+            raise ValueError("act_seq must contain one finite, nonnegative amplitude per bead.")
+        if not np.isfinite(atol) or atol < 0:
+            raise ValueError("atol must be finite and nonnegative.")
 
-            #ensure all the monomers are accounted for
-            assert len(act_seq)==self.N
-
-            #do not redistribute velocities based on Maxwell Boltzman since this is a non-equilbrium sim
-            self.velocityReinitialize = False
-
-            #define active force group
-            act_force = self.mm.CustomExternalForce(" - F_act * (x + y + z)")
-            act_force.addPerParticleParameter('F_act')
-            self.forceDict["ActiveForce"] = act_force
-
-            # Important for the active force group to be set to "0". 
-            # This assignment is however overrun by _applyForces() inside runSimBlock(). 
-            # Hence it is necessary that active force is the *first* force field added to the simulation.
-            self.forceDict["ActiveForce"].setForceGroup(0)
-            
-            #assign correlated noise to the monomers with non-zero active force
-            for bead_id, Fval in enumerate(act_seq):
-                if Fval>atol:    
-                    self.forceDict["ActiveForce"].addParticle(int(bead_id),[Fval])
-
-            print('\n\
-            ==================================\n\
-            Active Monomers (correlated noise) added.\n\
-            Active correlation time: {}\n\
-            Total number of active monomers: {}\n\
-            Total number of monomers: {}\n\
-            ==================================\n'.format(self.integrator.corrTime, self.forceDict["ActiveForce"].getNumParticles(), self.N))
-        
-        except (AttributeError):
-            print("Structure not loaded! Load structure before adding activity.\nCorrelated noise has NOT been added!")
-            
-        except (ValueError, AssertionError):
-            print('Active sequence (act_seq) either not defined or all the monomers are not accounted for!\nCorrelated noise has NOT been added!')
+        act_force = self.mm.CustomExternalForce(" - F_act * (x + y + z)")
+        act_force.addPerParticleParameter('F_act')
+        act_force.setForceGroup(0)
+        for bead_id, amplitude in enumerate(act_seq):
+            if amplitude > atol:
+                act_force.addParticle(bead_id, [amplitude])
+        self.forceDict["ActiveForce"] = act_force
+        if self.verbose:
+            print(f"Active monomers: {act_force.getNumParticles()} / {self.N}; "
+                  f"correlation time: {self.integrator.corrTime}")
 
 
     def addHarmonicBonds(self, bondStiffness=30.0, equilibriumDistance=1.0):
@@ -1304,6 +1290,15 @@ class MiChroM:
                 raise ValueError("Force function added multiple new forces in MiChroM! Please break down the function so each force is added separately.")
         
         force = self.forceDict[newForceDictKey]
+
+        # The active integrator reads f0 as the noise amplitude. A newly
+        # created force defaults to group zero and must not enter that group.
+        if "ActiveForce" in self.forceDict and newForceDictKey != "ActiveForce" and force.getForceGroup() == 0:
+            if "IdealChromosomeChain" in newForceDictKey:
+                force.setForceGroup(31)
+            else:
+                used_groups = {self.forceDict[name].getForceGroup() for name in oldForceDictKeys}
+                force.setForceGroup(next((group for group in range(1, 31) if group not in used_groups), 31))
        
         # add the force
         print("adding force ", newForceDictKey, self.system.addForce(self.forceDict[newForceDictKey]))
@@ -1351,6 +1346,9 @@ class MiChroM:
         show_output = self._resolve_verbose(verbose, printing)
         if getattr(self, 'contexted', False):
             return
+        if hasattr(self.integrator, 'corrTime') and "ActiveForce" not in self.forceDict:
+            raise ValueError("Configure addCorrelatedNoise before using an ActiveBrownianIntegrator; "
+                             "use zero amplitudes for a passive control.")
 
         self._loadParticles()
 
@@ -1378,9 +1376,13 @@ class MiChroM:
             if show_output:
                 print(f"{forceName} was added")
 
-        forceGroupIndex = 0
+        # Group zero is the active-noise amplitude consumed as f0 by the
+        # ActiveBrownianIntegrator, independent of force insertion order.
+        forceGroupIndex = 1 if "ActiveForce" in self.forceDict else 0
         for forceName, force in self.forceDict.items():
-            if "IdealChromosomeChain" in forceName:
+            if forceName == "ActiveForce":
+                force.setForceGroup(0)
+            elif "IdealChromosomeChain" in forceName:
                 force.setForceGroup(31)
             else:
                 force.setForceGroup(forceGroupIndex)
@@ -2447,9 +2449,14 @@ class MiChroM:
         show_output = self._resolve_verbose(verbose, printing)
         if show_output:
             print("Setting velocities...", end='', flush=True)
-        # Set velocities using OpenMM's built-in method
-        temperature = self.temperature * units.kelvin
-        self.context.setVelocitiesToTemperature(temperature)
+        # Active dynamics use velocities as auxiliary OU noise, not thermal
+        # velocities. Inspect the current integrator so a later setup with
+        # Langevin dynamics does not inherit an active-only initialization.
+        if not hasattr(self.integrator, 'corrTime') and getattr(self, 'velocityReinitialize', True):
+            temperature = self.temperature * units.kelvin
+            self.context.setVelocitiesToTemperature(temperature)
+        else:
+            self.context.setVelocities(np.zeros((self.N, 3)))
         if show_output:
             print(" loaded!")
 

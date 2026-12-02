@@ -55,6 +55,12 @@ when comparing results across software versions.
 Caching and cleanup
 ===================
 
+Coordinate indexes preserve the HDF5 byte order, including big-endian float32
+and float64 data. Older JSON indexes that stored only a type name recover the
+byte order from the local file or bounded remote header reads. If that recovery
+fails, reading raises an actionable error rather than guessing; rebuild the
+sidecar with ``build_index()`` or use the embedded-index reader.
+
 Embedded metadata is cached in a bounded in-memory reader by default and is
 discarded at ``close()``. If ``index_cache_path`` is supplied, the parsed object
 index is written atomically as JSON.gz. That persistent file is caller-owned and

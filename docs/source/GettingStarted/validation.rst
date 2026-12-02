@@ -52,6 +52,28 @@ Numerical changes in the 2.0 candidate
   earlier run used one of the affected coefficients.
 * Radial density profiles now use exact shell volumes. For comparison with
   older profiles pass ``normalization="legacy"``: :doc:`/Reference/cndb_stream`.
+* Type-to-type training excludes self contacts from both the experimental
+  and simulated averages, including their normalization and covariance.
+  Previously only the experimental diagonal was removed, creating a nonzero
+  update even when the target matched the simulated contacts. Refit type
+  coefficients produced by the earlier implementation.
+* Active-polymer setup supports NumPy 2 and raises an error for invalid
+  activity instead of continuing without the requested force. The tutorial
+  verifies that the active force exists and has the intended particles.
+  Activity keeps force group 0 regardless of insertion order; the integrator's
+  auxiliary noise variable starts at zero rather than a thermal velocity.
+  Runs affected by missing activity or incorrect group assignment must be repeated.
+* ``FullTraining`` now loads its target map and initializes the frame
+  accumulators. Its initial coefficient table is both returned and saved;
+  updates and correlations require at least one sampled frame.
+* Reduced optimization runs apply the same finite-parameter checks as
+  production runs. Non-finite coefficients are not replaced with zeros;
+  they fail before saving or fitting the parameters.
+* The MiChroM optimization tutorial now fits the same normalized probability
+  target it displays, rather than passing raw counts to the optimizer.
+  Its missing-as-zero and upper-triangle row-maximum normalization convention
+  is explicit. Refit coefficients from earlier versions of this tutorial;
+  its raw contact-count input has not changed.
 
 Complete validation
 -------------------

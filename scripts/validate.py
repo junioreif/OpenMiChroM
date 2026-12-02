@@ -107,6 +107,34 @@ with CndbTools.open("classic.cndb") as classic, CndbTools.open("indexed.cndb") a
         "installed-wheel classic and indexed CNDB round trip",
         [sys.executable, "-c", round_trip, str(example)], cwd=temporary, env=smoke_env,
     )
+    science_smoke = """
+import h5py
+import numpy as np
+from OpenMiChroM import CndbTools, FullTraining
+from OpenMiChroM.ChromDynamics import MiChroM
+from OpenMiChroM.Integrators import ActiveBrownianIntegrator
+
+np.save("target.npy", np.ones((4, 4)))
+trainer = FullTraining("target.npy")
+trainer.probCalc(np.arange(12, dtype=float).reshape(4, 3))
+assert trainer.NFrames == 1
+sim = MiChroM(verbose=False)
+sim.setup(platform="CPU", integrator=ActiveBrownianIntegrator())
+sim.loadStructure([[0, 0, 0], [1, 0, 0], [2, 0, 0]])
+sim.addCorrelatedNoise([1, 1, 1])
+assert sim.forceDict["ActiveForce"].getNumParticles() == 3
+expected = np.arange(6, dtype=">f4").reshape(2, 3)
+with h5py.File("endian.cndb", "w") as handle:
+    replica = handle.create_group("replica")
+    replica.create_dataset("types", data=[0, 1])
+    replica.create_group("spatial_position").create_dataset("t_1", data=expected)
+with CndbTools.open("endian.cndb") as reader:
+    np.testing.assert_array_equal(reader.xyz(frames=[1])[0], expected)
+"""
+    run_stage(
+        "installed-wheel training, active force and byte-order checks",
+        [sys.executable, "-c", science_smoke], cwd=temporary, env=smoke_env,
+    )
 
 
 def _check_opencl_gpu(platform_index: int, device_index: int, expected_name: str) -> None:
