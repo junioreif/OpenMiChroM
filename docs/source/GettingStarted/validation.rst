@@ -1,6 +1,50 @@
-====================
-Developer validation
-====================
+========================
+Testing an installation
+========================
+
+Quick checks included in the package
+------------------------------------
+
+After installing the 2.0 candidate as described in :doc:`install`, run from
+any directory:
+
+.. code-block:: bash
+
+   python -m OpenMiChroM.test
+
+The equivalent console command is ``openmichrom-test``. These checks ship in
+the installed package and need only its runtime dependencies: no repository,
+pytest, Jupyter, tutorial inputs, or external downloads. They generate tiny
+temporary fixtures and use a loopback HTTP server for range-streaming checks.
+The default runs all groups on the CPU with one thread and reports whether
+each passed. A failed check makes the command exit with a nonzero status.
+
+The groups are ``simulation``, ``training``, ``cndb``, ``converters``,
+``stream``, ``variants``, and ``loops``. To inspect or select them:
+
+.. code-block:: bash
+
+   python -m OpenMiChroM.test --list
+   python -m OpenMiChroM.test --only converters --only stream
+
+Use ``--verbose`` for diagnostic output, ``--threads 2`` to change the CPU
+thread count, or ``--platform`` to request ``CPU``, ``Reference``, ``CUDA``,
+or ``OpenCL``. For example:
+
+.. code-block:: bash
+
+   python -m OpenMiChroM.test --only simulation --platform CUDA --verbose
+
+GPU checks require the corresponding OpenMM backend and a compatible device.
+They fail if the requested backend is unavailable rather than silently using
+the CPU. These built-in checks are small installation smoke tests. They do
+not execute the full regression suite or notebooks, and they do not establish
+simulation convergence or production-quality fitted parameters. The command
+is available in ``prep-2.0`` and will enter the published package with 2.0;
+older PyPI releases do not contain it.
+
+Developer validation from the repository
+----------------------------------------
 
 The repository records the integration environment in ``environment.yml``.
 From a fresh clone, create it and install OpenMiChroM in editable mode with:

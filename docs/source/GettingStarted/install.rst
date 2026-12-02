@@ -4,6 +4,32 @@
 Installation
 ============
 
+Install and test the 2.0 candidate
+-----------------------------------
+
+In a Python 3.10+ environment, run:
+
+.. code-block:: bash
+
+   python -m pip install --upgrade "https://github.com/junioreif/OpenMiChroM/archive/refs/heads/prep-2.0.zip"
+   python -m OpenMiChroM.test
+
+Pip installs directly from the branch archive: there is no manual extraction,
+repository folder to manage, or Git history to download. The installed package
+contains the built-in checks but not the tutorial datasets. Its declared
+runtime dependencies, including OpenMM, are installed by pip if needed.
+
+The check command (also available as ``openmichrom-test``) uses one CPU thread
+by default. It generates tiny temporary inputs and a loopback HTTP server to
+check simulation, training, CNDB, converters, streaming, variants, and loops.
+No external data download, pytest, or Jupyter is required. See
+:doc:`validation` for selecting groups and testing a GPU backend. These quick
+checks establish basic installation and workflow functionality, not scientific
+convergence or full regression coverage.
+
+The command is part of ``prep-2.0``; it is not available in older PyPI releases.
+Until 2.0 is published, use the branch URL above to test this candidate.
+
 Run the notebooks from this branch
 ----------------------------------
 

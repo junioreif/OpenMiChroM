@@ -34,9 +34,14 @@ def package_smoke(temporary: Path) -> None:
     wheels = sorted(dist.glob("*.whl"))
     if len(wheels) != 1:
         raise SystemExit(f"FAILED: expected one wheel in {dist}, found {len(wheels)}")
+    wheel_bytes = wheels[0].stat().st_size
+    if wheel_bytes > 1024 * 1024:
+        raise SystemExit(f"FAILED: package wheel is {wheel_bytes:,} bytes; the lightweight wheel limit is 1 MiB")
+    print(f"Wheel size: {wheel_bytes:,} bytes (runtime dependencies are separate)", flush=True)
     with zipfile.ZipFile(wheels[0]) as wheel:
         members = set(wheel.namelist())
     required_members = {
+        "OpenMiChroM/test.py",
         "OpenMiChroM/share/MiChroM.ff",
         "OpenMiChroM/_cndb_stream/py.typed",
         "OpenMiChroM/_cndb_stream/embedded_writer.py",
@@ -144,6 +149,18 @@ with CndbTools.open("endian.cndb") as reader:
     run_stage(
         "installed-wheel training, active force and byte-order checks",
         [sys.executable, "-c", science_smoke], cwd=temporary, env=smoke_env,
+    )
+    selftest_cli = install / "bin" / "openmichrom-test"
+    if not selftest_cli.is_file():
+        raise SystemExit(f"FAILED: installed wheel is missing integrated-test CLI: {selftest_cli}")
+    run_stage(
+        "installed-wheel integrated checks (all groups)",
+        [sys.executable, "-m", "OpenMiChroM.test"], cwd=temporary, env=smoke_env,
+    )
+    run_stage(
+        "installed-wheel test selection CLI",
+        [sys.executable, str(selftest_cli), "--only", "cndb", "--only", "converters"],
+        cwd=temporary, env=smoke_env,
     )
 
 

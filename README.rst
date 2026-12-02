@@ -42,6 +42,35 @@ The chromatin dynamics simulations can be performed for different human cell lin
    :align: center
    :height: 300px
 
+Install and check the 2.0 candidate
+====================================
+
+In a Python 3.10+ environment, install the candidate directly and run its
+built-in quick checks:
+
+.. code-block:: bash
+
+    python -m pip install --upgrade "https://github.com/junioreif/OpenMiChroM/archive/refs/heads/prep-2.0.zip"
+    python -m OpenMiChroM.test
+
+No manual ZIP extraction, Git clone, pytest, or Jupyter installation is needed
+for these checks. Pip downloads the current branch archive, not the Git
+history; the installed package does not include the tutorial datasets.
+``openmichrom-test`` is an equivalent command.
+
+The checks cover a tiny simulation, training, local CNDB files, converters,
+HTTP streaming, structural variants, and loops. They use one CPU thread by
+default, generate temporary fixtures, and serve the streaming fixture on
+loopback; they do not download external data. Run ``python -m OpenMiChroM.test
+--list`` to list the groups. These are installation smoke tests, not the full
+regression suite or a test of scientific convergence.
+
+This command is included in the ``prep-2.0`` candidate. Installing
+``OpenMiChroM`` from PyPI selects the published release, which will not include
+it until the new version is published. To run the notebooks in VS Code, use
+the repository workflow under **Notebook installation and developer testing**
+below.
+
 Usage
 =====
 
@@ -207,8 +236,8 @@ notebook metadata and cell IDs, clears execution output in the docs copies,
 and refuses source notebooks with very large
 embedded outputs.
 
-Installation and testing
-========================
+Notebook installation and developer testing
+===========================================
 
 To run the tutorials in VS Code, `download the prep-2.0 ZIP
 <https://github.com/junioreif/OpenMiChroM/archive/refs/heads/prep-2.0.zip>`__,
@@ -225,14 +254,16 @@ If you want to pull updates or contribute using Git, get the same files with
 ``git clone -b prep-2.0 --depth 1 https://github.com/junioreif/OpenMiChroM.git``.
 Conda installs OpenMM and Jupyter separately; it installs OpenMiChroM in editable mode.
 In VS Code, open the repository folder, choose a notebook under ``Tutorials/``,
-select the ``openmichrom-tutorials`` kernel, and use **Run All**. For a short
-CPU run of every tutorial and the package tests:
+select the ``openmichrom-tutorials`` kernel, and use **Run All**. To run the
+full offline regression suite and every notebook with reduced CPU step counts:
 
 ::
 
     python scripts/validate.py fast
 
-Use ``complete`` to also build the documentation and test the installed wheel.
+Unlike the built-in package checks, this developer command needs the repository
+and its testing dependencies. Use ``complete`` to also build the documentation
+and test the installed wheel.
 Add ``--network`` to test a live ENCODE trajectory. Production-length
 simulations are not part of the default test. For details see the
 `validation guide <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/GettingStarted/validation.rst>`__.
