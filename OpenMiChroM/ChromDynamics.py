@@ -39,7 +39,25 @@ from pathlib import Path
 import types
 from textwrap import dedent
 from . import __version__
+from ._pdb_fields import validate_pdb_fields
 from .CustomReporter import *
+
+def _custom_ic_table(path, n_beads, dinit, dend, max_separation):
+    """Map file row zero to dinit and include both separation endpoints."""
+    if not all(isinstance(d, (int, np.integer)) for d in (dinit, dend)) or not 0 <= dinit <= dend:
+        raise ValueError("Require integer IC bounds 0 <= dinit <= dend.")
+    if path is None:
+        raise ValueError("IClist must be a one-column file of IC coefficients.")
+    values = np.loadtxt(path, ndmin=2)
+    if values.shape[1] != 1 or not np.isfinite(values).all():
+        raise ValueError("IClist must contain one column of finite IC coefficients.")
+    count = max(0, min(dend, max_separation) - dinit + 1)
+    if len(values) < count:
+        raise ValueError(f"IClist has {len(values)} coefficients; {count} are required starting at d={dinit}.")
+    table = np.zeros(n_beads)
+    table[dinit:dinit + count] = values[:count, 0]
+    return table
+
 
 class MiChroM:
     R"""
@@ -59,23 +77,46 @@ class MiChroM:
             Friction/damping constant in units of reciprocal time (1/τ). Defaults to 0.1.
         temperature (float, optional): 
             Temperature in reduced units. Defaults to 1.0.
+        verbose (bool, optional):
+            Print setup and simulation summaries. Defaults to True.
+        printing (bool, optional):
+            Compatibility spelling for ``verbose`` accepted by earlier
+            structural-variation examples. If supplied, it takes precedence.
     """
-    def __init__(self, name="OpenMiChroM", timeStep=0.01, collisionRate=0.1, temperature=1.0):
+    def __init__(self, name="OpenMiChroM", timeStep=0.01, collisionRate=0.1,
+                 temperature=1.0, verbose=True, printing=None):
+        if printing is not None:
+            verbose = printing
+        if not isinstance(verbose, (bool, np.bool_)):
+            raise TypeError("verbose must be a boolean")
         self.name = name
         self.timeStep = timeStep
         self.collisionRate = collisionRate
         self.temperature = temperature / 0.008314
+        self.verbose = bool(verbose)
         self.loaded = False
         self.contexted = False
         self.folder = "."
         self.nm = units.meter * 1e-9
         self.sigma = 1.0
         self.epsilon = 1.0
-        self.printHeader()
+        if self.verbose:
+            self.printHeader()
+
+    def _resolve_verbose(self, verbose=None, printing=None):
+        """Resolve per-call output control while retaining PR 123 compatibility."""
+        if printing is not None:
+            verbose = printing
+        if verbose is None:
+            return self.verbose
+        if not isinstance(verbose, (bool, np.bool_)):
+            raise TypeError("verbose must be a boolean")
+        return bool(verbose)
 
             
     def setup(self, platform="CUDA", gpu="default",
-            integrator="langevin", precision="mixed", deviceIndex="0"):
+            integrator="langevin", precision="mixed", deviceIndex=None,
+            verbose=None, printing=None):
         R"""Sets up the simulation environment.
 
         Tries to select the computational platform in the following priority order:
@@ -86,19 +127,23 @@ class MiChroM:
         Args:
             platform (str, optional): The preferred computation platform to use.
                 Defaults to 'CUDA'.
-            gpu (str, optional): GPU device index or 'default'. Defaults to 'default'.
+            gpu (str or int, optional): GPU device index, or 'default' to let OpenMM choose.
             integrator (str or OpenMM Integrator, optional): The integrator to use for the simulation.
                 Can be a string (e.g., 'langevin') or an OpenMM Integrator object.
                 Defaults to 'langevin'.
             precision (str, optional): The floating point precision to use ('mixed', 'single', or 'double').
                 Defaults to 'mixed'.
-            deviceIndex (str, optional): The device index to use if specifying a GPU device.
-                Defaults to '0'.
+            deviceIndex (str or int, optional): Explicit GPU device index. When supplied,
+                overrides ``gpu``. Both settings are ignored on the CPU platform.
+            verbose (bool, optional): Print platform selection details. If None,
+                use the value supplied to :class:`MiChroM`.
+            printing (bool, optional): Compatibility spelling for ``verbose``.
 
         Raises:
             ValueError: If an unknown integrator or precision is specified.
             Exception: If no suitable computational platform is available.
         """
+        show_output = self._resolve_verbose(verbose, printing)
         precision = precision.lower()
         if precision not in ["mixed", "single", "double"]:
             raise ValueError("Precision must be 'mixed', 'single', or 'double'.")
@@ -110,7 +155,7 @@ class MiChroM:
         self.mm = openmm
         self.system = self.mm.System()
         self.step = 0
-        self.gpu = str(gpu)
+        self.gpu = str(gpu if deviceIndex is None else deviceIndex)
 
         # Define the platform priority order
         default_platforms = {'cuda': 'CUDA', 'hip': 'HIP', 'opencl': 'OpenCL', 'cpu': 'CPU'}
@@ -131,18 +176,20 @@ class MiChroM:
         for plat_name in platform_priority:
             try:
                 self.platform = self.mm.Platform.getPlatformByName(plat_name)
-                print(f"Using platform: {plat_name}")
+                if show_output:
+                    print(f"Using platform: {plat_name}")
 
                 # Set platform-specific properties
                 properties = {}
                 if plat_name != 'CPU':
                     if self.gpu.lower() != "default":
-                        properties[property_names[plat_name]['DeviceIndex']] = deviceIndex
+                        properties[property_names[plat_name]['DeviceIndex']] = self.gpu
                     properties[property_names[plat_name]['Precision']] = precision
                 self.properties = properties
                 break
             except Exception as e:
-                print(f"Platform '{plat_name}' is not available: {e}")
+                if show_output:
+                    print(f"Platform '{plat_name}' is not available: {e}")
         else:
             raise Exception("No suitable computational platform is available.")
 
@@ -207,6 +254,8 @@ class MiChroM:
 
         if not hasattr(self, "chains"):
             self.setChains()
+        elif any(end is None for _, end, _ in self.chains):
+            self.setChains(self.chains)
 
 
     def setChains(self, chains=None):
@@ -217,25 +266,19 @@ class MiChroM:
         Args:
             chains (list of tuples, optional): A list of chains in the format `[(start, end, isRing)]`.
                 `isRing` is a boolean indicating whether the chromosome chain is circular or not (used to
-                simulate bacterial genomes, for example). The particle range should be semi-open; for
-                example, a chain `(0, 3, False)` links the particles `0`, `1`, and `2`. If `isRing` is
+                simulate bacterial genomes, for example). Both indices are inclusive. For
+                example, a chain `(0, 2, False)` links the particles `0`, `1`, and `2`. If `isRing` is
                 `True`, the first and last particles of the chain are linked, forming a ring. Defaults to
                 `[(0, None, False)]`, which links all particles of the system into one chain.
         """
         if chains is None:
             chains = [(0, None, False)]
-        else:
-            # Validate and process the chains
-            validated_chains = []
-            for chain in chains:
-                start, end, isRing = chain
-
-                isRing = bool(isRing)
-                validated_chains.append((start, end, isRing))
-
-            chains = validated_chains
-
-        self.chains = chains.copy()
+        # Sequence readers may define chains before coordinates are loaded.
+        last = self.N - 1 if hasattr(self, "N") else None
+        self.chains = [
+            (start, last if end is None else end, bool(isRing))
+            for start, end, isRing in chains
+        ]
 
             
     def setPositions(self, beadsPos, randomize=False, randomOffset=1e-5):
@@ -271,6 +314,23 @@ class MiChroM:
         return np.asarray(self.context.getState(getPositions=True).getPositions(asNumpy=True) / self.nm, dtype=np.float32)
 
 
+    def getVelocities(self):
+        R"""Return particle velocities as an ``(N, 3)`` NumPy array in nm/ps."""
+        if not hasattr(self, "context"):
+            raise ValueError("No context; initialize the simulation before reading velocities.")
+        state = self.context.getState(getVelocities=True)
+        velocities = state.getVelocities(asNumpy=True)
+        return np.asarray(
+            velocities.value_in_unit(units.nanometers / units.picoseconds),
+            dtype=float,
+        )
+
+
+    def get_velocities(self):
+        R"""Compatibility alias for :meth:`getVelocities`."""
+        return self.getVelocities()
+
+
     def getLoops(self, looplists):
         R"""
         Get the loop position (CTFC anchor points) for each chromosome.
@@ -293,7 +353,7 @@ class MiChroM:
                 pos[t][1] = int(pos[t][1]) +m
                 self.loopPosition.append(pos[t])
                 
-    
+
     ##============================
     ##      FORCES          
     ##============================
@@ -578,11 +638,15 @@ class MiChroM:
         # Calculate r0 based on eCut and epsilon
         r0 = self.sigma * (((0.5 * eCut) / (4.0 * self.epsilon) - 0.25 + (0.5) ** 2.0) ** 0.5 + 0.5) ** (-1.0 / 6.0)
 
-        # Define the energy expression for the repulsive soft-core potential
+        # Below r0/2 the soft core has already reached eCut to machine
+        # precision. Bound the intermediate LJ term there: evaluating r^-12
+        # directly during a close crossing can overflow even though the
+        # physical soft-core energy and force are finite.
         repulEnergy = (
             "LJ * step(r - r0) * step(cutoff - r)"
-            " + step(r0 - r) * 0.5 * eCut * (1.0 + tanh((2.0 * LJ / eCut) - 1.0));"
-            "LJ = 4.0 * epsilon * ((sigma / r)^12 - (sigma / r)^6) + epsilon"
+            " + (1.0 - step(r - r0)) * 0.5 * eCut * (1.0 + tanh((2.0 * LJ / eCut) - 1.0));"
+            "LJ = 4.0 * epsilon * ((sigma / rSafe)^12 - (sigma / rSafe)^6) + epsilon;"
+            "rSafe = max(r, 0.5*r0)"
         )
 
         # Create the custom nonbonded force
@@ -630,13 +694,13 @@ class MiChroM:
         The function receives a txt/TSV/CSV file containing the upper triangular matrix of the type-to-type interactions. A file example can be found `here <https://github.com/junioreif/OpenMiChroM/blob/main/OpenMiChroM/share/MiChroM.ff>`__.
         
         +---+------+-------+-------+
-        |  |   A  |   B   |   C   |
+        |   | A    | B     | C     |
+        +===+======+=======+=======+
+        |   | -0.2 | -0.25 | -0.15 |
         +---+------+-------+-------+
-        |  | -0.2 | -0.25 | -0.15 |
+        |   |      | -0.3  | -0.15 |
         +---+------+-------+-------+
-        |  |      |  -0.3 | -0.15 |
-        +---+------+-------+-------+
-        |  |      |       | -0.35 |
+        |   |      |       | -0.35 |
         +---+------+-------+-------+
         
         Args:
@@ -741,7 +805,83 @@ class MiChroM:
             Loop.addBond(p[0]-1,p[1]-1)
   
         self.forceDict["Loops"] = Loop  
-        
+
+
+    def addDynamicLoopPotential(self, loop_trajectory, k_loop=10.0,
+                                r0_loop=1.0, name="LoopExtrusion"):
+        R"""Add a harmonic force for a precomputed loop-extrusion trajectory.
+
+        The force contains the union of particle pairs in ``loop_trajectory``.
+        Use :meth:`updateDynamicLoopPotential` between simulation segments to
+        activate another trajectory frame without rebuilding the OpenMM Context.
+
+        Args:
+            loop_trajectory (array-like): Zero-based particle pairs with shape
+                ``(frames, extruders, 2)``. A single ``(extruders, 2)`` frame is
+                also accepted.
+            k_loop (float, optional): Harmonic force constant in reduced
+                kJ/mol/nm² units. Defaults to 10.0.
+            r0_loop (float, optional): Equilibrium distance in nm. Defaults to
+                1.0.
+            name (str, optional): Key used in ``forceDict``. Defaults to
+                ``"LoopExtrusion"``.
+
+        Returns:
+            :class:`OpenMiChroM.Extrusion_Bonds.LoopBondUpdater`: The updater
+            associated with the force.
+        """
+        from .Extrusion_Bonds import LoopBondUpdater
+
+        if getattr(self, "contexted", False):
+            raise RuntimeError(
+                "Add dynamic loop potentials before createSimulation()."
+            )
+        if not isinstance(name, str) or not name:
+            raise ValueError("name must be a non-empty string")
+        if name in self.forceDict:
+            raise ValueError(f"force {name!r} already exists")
+        if not hasattr(self, "N"):
+            raise ValueError("Load a structure before adding loop-extrusion bonds.")
+
+        updater = LoopBondUpdater(
+            loop_trajectory, k_loop=k_loop, r0_loop=r0_loop
+        )
+        if updater.particle_count > self.N:
+            raise ValueError(
+                "loop trajectory references particle index "
+                f"{updater.particle_count - 1}, but the structure has {self.N} particles"
+            )
+        force = updater.create_force(self.mm)
+        force.setName(name)
+        self.forceDict[name] = force
+        if not hasattr(self, "_loop_bond_updaters"):
+            self._loop_bond_updaters = {}
+        self._loop_bond_updaters[name] = updater
+        return updater
+
+
+    def addHarmonicLoopPotential(self, loop_list, k_loop=10.0,
+                                 r0_loop=1.0, name="LoopExtrusion"):
+        R"""Add one static frame of zero-based harmonic loop bonds.
+
+        This compatibility method delegates to
+        :meth:`addDynamicLoopPotential`; it does not recreate the simulation.
+        """
+        return self.addDynamicLoopPotential(
+            loop_list, k_loop=k_loop, r0_loop=r0_loop, name=name
+        )
+
+
+    def updateDynamicLoopPotential(self, step, name="LoopExtrusion"):
+        R"""Activate one loop-trajectory frame in the existing Context."""
+        if not hasattr(self, "context"):
+            raise ValueError("Create the simulation before updating loop bonds.")
+        try:
+            updater = self._loop_bond_updaters[name]
+        except (AttributeError, KeyError) as exc:
+            raise KeyError(f"no dynamic loop potential named {name!r}") from exc
+        updater.set_step(step, self.context)
+
 
     def addCustomIC(self, mu=3.22, rc = 1.78, dinit=3, dend=200, IClist=None,CutoffDistance=3.0):
         R"""
@@ -769,8 +909,7 @@ class MiChroM:
                
         IC = self.mm.CustomNonbondedForce(energyIC)
 
-        IClist_listfromfile = np.loadtxt(IClist)
-        IClist = np.append(np.zeros(dinit),IClist_listfromfile)[:-dinit]
+        IClist = _custom_ic_table(IClist, self.N, dinit, dend, self.N - 1)
         
         tabIClist = self.mm.Discrete1DFunction(IClist)
         IC.addTabulatedFunction('IClist', tabIClist) 
@@ -801,10 +940,8 @@ class MiChroM:
         
         IC = self.mm.CustomNonbondedForce(energyIC)
 
-        IClist_listfromfile = np.loadtxt(IClist)
-        IClist = np.zeros(self.N)
-        for d, value in enumerate(IClist_listfromfile, start=dinit):
-            IClist[d] = value
+        chain = self.chains[chainIndex]
+        IClist = _custom_ic_table(IClist, self.N, dinit, dend, chain[1] - chain[0])
                 
         tabIClist = self.mm.Discrete1DFunction(IClist)
         IC.addTabulatedFunction('ic', tabIClist)
@@ -817,8 +954,6 @@ class MiChroM:
         
         IC.setCutoffDistance(CutoffDistance)
         
-        chain = self.chains[chainIndex]
-
         groupList = list(range(chain[0],chain[1]+1))
         
         IC.addInteractionGroup(groupList,groupList)
@@ -1200,14 +1335,20 @@ class MiChroM:
             self.loaded = True
 
 
-    def createSimulation(self):
+    def createSimulation(self, verbose=None, printing=None):
         R"""
         Initializes the simulation context and adds forces to the system.
 
         This function checks if the simulation context has already been created. If not, it loads the particles,
         processes any exceptions (bonds that should not be included in nonbonded interactions), adds
         forces to the system, and sets up the simulation context.
+
+        Args:
+            verbose (bool, optional): Print force and state summaries. If None,
+                use the value supplied to :class:`MiChroM`.
+            printing (bool, optional): Compatibility spelling for ``verbose``.
         """
+        show_output = self._resolve_verbose(verbose, printing)
         if getattr(self, 'contexted', False):
             return
 
@@ -1234,7 +1375,8 @@ class MiChroM:
                 force.setNonbondedMethod(force.CutoffNonPeriodic)
 
             self.system.addForce(force)
-            print(f"{forceName} was added")
+            if show_output:
+                print(f"{forceName} was added")
 
         forceGroupIndex = 0
         for forceName, force in self.forceDict.items():
@@ -1248,10 +1390,11 @@ class MiChroM:
             #self.system, self.integrator, self.platform, self.properties)
         self.simulation = Simulation(None, self.system, self.integrator, self.platform, self.properties)
         self.context = self.simulation.context
-        self.initPositions()
-        self.initVelocities()
+        self.initPositions(verbose=show_output)
+        self.initVelocities(verbose=show_output)
         self.contexted = True
-        print('Context created!')
+        if show_output:
+            print('Context created!')
 
         simulationInfo = (
                 f"\nSimulation name: {self.name}\n"
@@ -1287,9 +1430,10 @@ class MiChroM:
             platformInfo.append(f"{name} Value: {value}")
         
         # Print information to console
-        print(simulationInfo)
-        print(energyInfo)
-        print(f'\nPotential energy per forceGroup:\n {self.getForces()}')
+        if show_output:
+            print(simulationInfo)
+            print(energyInfo)
+            print(f'\nPotential energy per forceGroup:\n {self.getForces()}')
         
         filePath = Path(self.folder) / 'initialStats.txt'
         with open(filePath, 'w') as f:
@@ -1300,7 +1444,7 @@ class MiChroM:
             print(f'\nPotential energy per forceGroup:\n {self.getForces()}', file=f)
 
     def createReporters(self, statistics=True, traj=False, trajFormat="cndb", outputName=None, energyComponents=False,
-                         interval=1000):
+                         interval=1000, trajIndexed=True, trajMetadata=True, trajCoordinateDtype=None):
         R"""
         Configures and attaches reporters to the simulation for data collection during simulation runs.
         This method sets up custom reporters for the OpenMM `Simulation` object to collect simulation statistics and/or save trajectory data at specified intervals. It supports saving energies per force group and various trajectory file formats.
@@ -1325,6 +1469,18 @@ class MiChroM:
             interval (int, optional):
                 The interval (in time steps) at which to report data.
                 (Default: `1000`)
+            trajIndexed (bool, optional):
+                If `True`, new CNDB trajectory files include an embedded HDF5
+                object index for remote byte-range streaming.
+                (Default: `True`)
+            trajMetadata (bool, optional):
+                If `True`, new CNDB trajectory files include a `/Header`
+                metadata group.
+                (Default: `True`)
+            trajCoordinateDtype (str or numpy dtype, optional):
+                Optional dtype conversion for CNDB coordinates. If `None`,
+                OpenMM's position dtype is preserved.
+                (Default: `None`)
         """
         if outputName is None:
             outputName = self.name
@@ -1336,7 +1492,10 @@ class MiChroM:
                 mode=trajFormat, 
                 folder=self.folder,
                 chains=self.chains,
-                typeListLetter=self.type_list_letter
+                typeListLetter=self.type_list_letter,
+                indexed=trajIndexed,
+                metadata=trajMetadata,
+                coordinate_dtype=trajCoordinateDtype,
             )
             self.simulation.reporters.append(save_structure_reporter)
         if statistics:
@@ -1408,12 +1567,12 @@ class MiChroM:
                                                   progress=True, speed=True, totalSteps=totalSteps, separator="\t"))
 
         if checkSystem:
-            num_blocks = nsteps // blockSize
-            pos = self.data
+            if blockSize <= 0:
+                raise ValueError("blockSize must be positive.")
+            pos = self.context.getState(getPositions=True).getPositions(asNumpy=True)
             attempts = 0
 
-            for i in range(num_blocks):
-                steps_done = i * blockSize
+            for steps_done in range(0, nsteps, blockSize):
                 remaining_steps = nsteps - steps_done
                 steps_to_run = min(blockSize, remaining_steps)
                 self.simulation.step(steps_to_run)
@@ -1421,7 +1580,7 @@ class MiChroM:
                 state = self.context.getState(getEnergy=True, getPositions=True)
                 Uenergy = state.getPotentialEnergy()/ self.N / units.kilojoule_per_mole
 
-                if np.isnan(Uenergy):
+                if not np.isfinite(Uenergy):
                     attempts += 1
                     if attempts > 5:
                         raise ValueError("Too many attempts to reinitialize positions and velocities. Simulation terminated.")
@@ -1431,8 +1590,9 @@ class MiChroM:
                     temperature = self.temperature * units.kelvin
                     self.context.setVelocitiesToTemperature(temperature)
                     print("Ok!", flush=True)
+                    continue
 
-                pos = state.getPositions(asNumpy=True) / units.nanometers
+                pos = state.getPositions(asNumpy=True)
         else:
             self.simulation.step(nsteps)
 
@@ -1481,26 +1641,27 @@ class MiChroM:
 
         Args:
             ChromSeq (str, optional):
-                Path to the chromosome sequence file. If `None`, a default path is used.
-                Default is `None`.
+                Path to the chromosome sequence file. If ``None``, a default path is used.
+                Default is ``None``.
             
             CoordFiles (str, optional):
-                Path to the coordinate files. If `None`, a default path is used.
-                Default is `None`.
+                Path to the coordinate files. If ``None``, a default path is used.
+                Default is ``None``.
             
             mode (str, optional):
                 Mode of initialization for the structure. Supported modes include 'spring', 'line', etc.
-                Default is `'auto'`.
+                Default is ``'auto'``.
         
         Example:
-            ```python
-            simulation = MichromSimulation()
+
+        .. code-block:: python
+
+            simulation = MiChroM()
             simulation.buildClassicMichrom(
                 ChromSeq="/path/to/chromosome_sequence.txt",
-                CoordFiles="/path/to/coordinate_files/",
-                mode='spring'
+                CoordFiles="/path/to/coordinates.ndb",
+                mode="spring",
             )
-            ```
         """
 
         initialPos = self.initStructure(mode=mode, CoordFiles=CoordFiles, ChromSeq=ChromSeq, chromosome=chromosome,isRing=False)
@@ -1928,9 +2089,10 @@ class MiChroM:
         Creates a chromosome polymer chain with beads position based on a random walk.
         
         Args:
+            ChromSeq (file, required):
+                Chromatin sequence of types file. The first column should contain
+                the locus index and the second column its chromatin type.
 
-        ChromSeq (file, required):
-            Chromatin sequence of types file. The first column should contain the locus index. The second column should have the locus type annotation. A template of the chromatin sequence of types file can be found at the `Nucleome Data Bank (NDB) <https://ndb.rice.edu/static/text/chr10_beads.txt>`__.
         Returns:
             :math:`(N, 3)` :class:`numpy.ndarray`:
                 Returns an array of positions.
@@ -1990,6 +2152,12 @@ class MiChroM:
    
         """
 
+        if isinstance(CoordFiles, (str, os.PathLike)):
+            CoordFiles = [str(CoordFiles)]
+
+        if isinstance(ChromSeq, (str, os.PathLike)):
+            ChromSeq = [str(ChromSeq)]
+
         if mode == 'auto':
             if CoordFiles is None:
                 mode = 'spring'
@@ -2003,12 +2171,6 @@ class MiChroM:
                     mode = 'ndb'
                 else:
                     raise ValueError("Unrecognizable coordinate file.")
-
-        if isinstance(CoordFiles, str):
-            CoordFiles = [CoordFiles]
-
-        if isinstance(ChromSeq, str):
-            ChromSeq = [ChromSeq]
 
         if mode in ['spring', 'line', 'random']:
             if isinstance(ChromSeq, list):
@@ -2114,6 +2276,10 @@ class MiChroM:
                 return lines
 
         elif mode == 'pdb':
+            # Validate every chain before writing any of the snapshot files.
+            for start, end, _ in self.chains:
+                length = end - start + 1
+                validate_pdb_fields([0], [data[start:end + 1]], [length], length + 1)
             atom = "ATOM  {0:5d} {1:^4s}{2:1s}{3:3s} {4:1s}{5:4d}{6:1s}   {7:8.3f}{8:8.3f}{9:8.3f}{10:6.2f}{11:6.2f}          {12:>2s}{13:2s}"
             ter = "TER   {0:5d}      {1:3s} {2:1s}{3:4d}{4:1s}"
             model = "MODEL     {0:4d}"
@@ -2142,7 +2308,7 @@ class MiChroM:
                     pdb_string.append(atom.format(totalAtom,"CA","",Res_conversion[i],"",totalAtom,"",line[0], line[1], line[2], 1.00, 0.00, 'C', ''))
                     totalAtom += 1
                 
-                pdb_string.append(ter.format(totalAtom,Res_conversion[i],"",totalAtom,""))
+                pdb_string.append(ter.format(totalAtom,Res_conversion[i],"",totalAtom - 1,""))
                 pdb_string.append("ENDMDL")
                 np.savetxt(fileName,pdb_string,fmt="%s")
 
@@ -2240,9 +2406,14 @@ class MiChroM:
                 np.savetxt(fileName,ndbf,fmt="%s")
    
         
-    def initPositions(self):
+    def initPositions(self, verbose=None, printing=None):
         R"""
         Internal function that sets the locus coordinates in the OpenMM system.
+
+        Args:
+            verbose (bool, optional): Print state-loading messages. If None,
+                use the value supplied to :class:`MiChroM`.
+            printing (bool, optional): Compatibility spelling for ``verbose``.
         
         Raises:
             ValueError: If the simulation context has not been initialized.
@@ -2250,14 +2421,22 @@ class MiChroM:
         if not hasattr(self, 'context'):
             raise ValueError("No context; cannot set positions. Initialize the context before calling initPositions.")
 
-        print("Setting positions...", end='', flush=True)
+        show_output = self._resolve_verbose(verbose, printing)
+        if show_output:
+            print("Setting positions...", end='', flush=True)
         self.context.setPositions(self.data)
-        print(" loaded!")
+        if show_output:
+            print(" loaded!")
 
 
-    def initVelocities(self):
+    def initVelocities(self, verbose=None, printing=None):
         R"""
         Internal function that sets the initial velocities of the loci in the OpenMM system.
+
+        Args:
+            verbose (bool, optional): Print state-loading messages. If None,
+                use the value supplied to :class:`MiChroM`.
+            printing (bool, optional): Compatibility spelling for ``verbose``.
         
         Raises:
             ValueError: If the simulation context has not been initialized.
@@ -2265,11 +2444,14 @@ class MiChroM:
         if not hasattr(self, 'context'):
             raise ValueError("No context; cannot set velocities. Initialize the context before calling initVelocities.")
         
-        print("Setting velocities...", end='', flush=True)
+        show_output = self._resolve_verbose(verbose, printing)
+        if show_output:
+            print("Setting velocities...", end='', flush=True)
         # Set velocities using OpenMM's built-in method
         temperature = self.temperature * units.kelvin
         self.context.setVelocitiesToTemperature(temperature)
-        print(" loaded!")
+        if show_output:
+            print(" loaded!")
 
         
     def setFibPosition(self, positions, returnCM=False, factor=1.0):

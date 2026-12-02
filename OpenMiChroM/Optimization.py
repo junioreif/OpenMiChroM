@@ -22,11 +22,59 @@ import random
 from scipy.spatial import distance
 import scipy as sc
 import itertools
-from scipy.stats.stats import pearsonr
+from scipy.stats import pearsonr
 from sklearn.preprocessing import normalize
 import os
 import pandas as pd
 import warnings
+
+
+def _finite_hic_matrix(matrix):
+    matrix = np.nan_to_num(np.asarray(matrix, dtype=float), nan=0, posinf=0, neginf=0)
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or not matrix.size:
+        raise ValueError("The Hi-C matrix must be nonempty and square.")
+    return matrix
+
+
+def _normalize_matrix(matrix):
+    """Normalize each row of the upper triangle to its maximum, then mirror."""
+    matrix = _finite_hic_matrix(matrix)
+    np.fill_diagonal(matrix, 0.0)
+    max_values = np.amax(np.triu(matrix), axis=1)
+    max_values[max_values == 0] = 1
+    normalized_matrix = np.triu(matrix) / max_values[:, np.newaxis]
+    matrix = normalized_matrix + np.triu(normalized_matrix, k=1).T
+    np.fill_diagonal(matrix, 1.0)
+    return matrix
+
+
+def _contact_probabilities(matrix):
+    """Scale each upper-triangle row by its first neighbor, then mirror once."""
+    upper = np.triu(_finite_hic_matrix(matrix), k=1)
+    scale = np.diag(upper, k=1).copy()
+    upper[:-1] = np.divide(upper[:-1], scale[:, None], out=np.zeros_like(upper[:-1]), where=scale[:, None] > 0)
+    np.clip(upper, 0, 1, out=upper)
+    result = upper + upper.T
+    np.fill_diagonal(result, 1)
+    return result
+
+
+def _balance_contact_matrix(matrix, tol=1e-5, max_iter=100):
+    """Iteratively balance nonempty rows and columns, preserving empty bins."""
+    a = np.array(matrix, dtype=float, copy=True)
+    if a.ndim != 2 or a.shape[0] != a.shape[1] or not np.isfinite(a).all() or (a < 0).any():
+        raise ValueError("Balancing requires a finite, nonnegative, square Hi-C matrix.")
+    for _ in range(max_iter):
+        rows = np.sqrt(a.sum(axis=1))
+        rows[rows == 0] = 1
+        a /= rows[:, None]
+        cols = np.sqrt(a.sum(axis=0))
+        cols[cols == 0] = 1
+        a /= cols
+        if np.all(np.abs(rows - 1) < tol) and np.all(np.abs(cols - 1) < tol):
+            break
+    return a
+
 
 class AdamTraining:
     R"""
@@ -190,22 +238,8 @@ class AdamTraining:
         if KR==True:
             allmap = self.knight_ruiz_balance(allmap)
 
-        if norm==True:
-            r=self.normalize_matrix(allmap)
-
-            for i in range(len(r)-1):
-                maxElem = r[i][i+1]
-                if (maxElem != np.max(r[i])):
-                    for j in range(len(r[i])):
-                        if maxElem != 0.0:
-                            r[i][j] = float(r[i][j] / maxElem)
-                        else:
-                            r[i][j] = 0.0 
-                        if r[i][j] > 1.0:
-                            r[i][j] = np.mean(np.diag(r,k=i))
-
-            rd = np.transpose(r) 
-            self.expHiC = r+rd + np.diag(np.ones(len(r)))
+        if norm:
+            self.expHiC = _contact_probabilities(allmap)
         else:
             self.expHiC = allmap
         
@@ -241,54 +275,15 @@ class AdamTraining:
         R"""
         Normalize the matrix for simulation optimization. Here the first neighbor should have the probability of contact P=1.0.
         """
-        matrix = np.nan_to_num(matrix, nan=0, posinf=0, neginf=0)
-        np.fill_diagonal(matrix,0.0)
-
-        max_values = np.amax(np.triu(matrix), axis=1)
-        
-        # To avoid division by zero, replace zeros with ones
-        max_values[max_values == 0] = 0.0000001
-        
-        normalized_matrix = np.triu(matrix) / max_values[:, np.newaxis]
-        # return normalized_matrix
-        matrix= normalized_matrix + np.triu(normalized_matrix,k=1).T
-        np.fill_diagonal(matrix,1.0)
-
-        return matrix
+        return _normalize_matrix(matrix)
 
 
     def knight_ruiz_balance(self, matrix, tol=1e-5, max_iter=100):
-        R"""
-        Perform the Knight-Ruiz matrix balancing.
-        """
-        A = np.array(matrix, dtype=float)
-        n = A.shape[0]
-        row_scaling = np.ones(n)
-        col_scaling = np.ones(n)
-        for _ in range(max_iter):
-            row_scaling = np.sqrt(np.sum(A, axis=1))
-            A /= row_scaling[:, None]
-            col_scaling = np.sqrt(np.sum(A, axis=0))
-            A /= col_scaling
-
-            if np.all(np.abs(row_scaling - 1) < tol) and np.all(np.abs(col_scaling - 1) < tol):
-                break
-
-        return A
+        """Balance a nonnegative contact matrix while preserving empty bins."""
+        return _balance_contact_matrix(matrix, tol, max_iter)
 
     
     
-    def reset_Pi(self):
-        R"""
-        Resets Pi matrix to zeros
-        """
-        if not hasattr(self, "phi_exp"):
-            print("Cannot reset Pi; HiC map shape unknown. Load HiC map first!")
-        else:              
-            self.Pi = np.zeros(self.phi_exp.shape)
-            self.NFrames = 0
-
-
     def getHiCexp(self, HiC, centerRemove=False, centrange=[0,0], norm=True, cutoff_low=0.0, cutoff_high=1.0, KR=False, neighbors=0):
         R"""
         Receives the experimental Hi-C map (Full dense matrix) in a text format and performs the data normalization from Hi-C frequency/counts/reads to probability.
@@ -315,22 +310,8 @@ class AdamTraining:
         if KR==True:
             allmap = self.knight_ruiz_balance(allmap)
 
-        if norm==True:
-            r=self.normalize_matrix(allmap)
-
-            for i in range(len(r)-1):
-                maxElem = r[i][i+1]
-                if (maxElem != np.max(r[i])):
-                    for j in range(len(r[i])):
-                        if maxElem != 0.0:
-                            r[i][j] = float(r[i][j] / maxElem)
-                        else:
-                            r[i][j] = 0.0 
-                        if r[i][j] > 1.0:
-                            r[i][j] = np.mean(np.diag(r,k=i))
-
-            rd = np.transpose(r) 
-            self.expHiC = r+rd + np.diag(np.ones(len(r)))
+        if norm:
+            self.expHiC = _contact_probabilities(allmap)
         else:
             self.expHiC = allmap
         
@@ -634,7 +615,7 @@ class CustomMiChroMTraining:
         cutoff (float, optional):
             Cutoff value for reducing the noise in the original data. Values lower than the **cutoff** are considered :math:`0.0`.
         IClist (file, required for Ideal Chromosome training):
-            A one-column text file containing the energy interaction values for loci *i* and *j* separated by a genomic distance :math:`d`. The list should be at least of the size :math:`dend-dinit`. (Default value: :code:`None`).
+            One coefficient per separation, starting at dinit and including dend (or the last possible separation, if shorter).
         dinit (int, required):
             The first neighbor in sequence separation (Genomic Distance) to be considered in the Ideal Chromosome potential for training. (Default value = 3).
         dend (int, required):
@@ -662,23 +643,23 @@ class CustomMiChroMTraining:
 
         self.lambdas_old = np.triu(tab.values) + np.triu(tab.values, k=1).T
 
-        self.n_types = len(self.diff_types)
+        # Retain the parameter-table order. An absent type has no observed
+        # pairs and therefore no update, but its coefficient stays in the table.
+        self.n_types = len(self.header_types)
         self.n_inter = int(self.n_types*(self.n_types-1)/2 + self.n_types)
         self.Pold_type = np.zeros((self.n_types, self.n_types))
         self.PiPj_type = np.zeros((self.n_inter,self.n_inter))
         self.Nframes = 0 
         
-        self.PiPj_IC = np.zeros((dend-dinit,dend-dinit))
+        if not all(isinstance(d, (int, np.integer)) for d in (dinit, dend)) or not 0 <= dinit <= dend:
+            raise ValueError("Require integer IC bounds 0 <= dinit <= dend.")
+        self._n_ic = max(0, min(self.size - 1, dend) - dinit + 1)
+        self.PiPj_IC = np.zeros((self._n_ic, self._n_ic))
         self.dinit = dinit
         self.dend = dend
         self.cutoff = cutoff
 
-        if not IClist == None:
-            try:
-                f = open(str(IClist),"r")
-                self.IClist = IClist
-            except IOError:
-                print("Error in opening the file containing the Ideal Chromosome interactions!")
+        self.IClist = IClist
 
     def get_chrom_seq(self, filename):
         R"""Reads the chromatin sequence as letters of the types/compartments.
@@ -693,14 +674,8 @@ class CustomMiChroMTraining:
                 Returns an array of the sequence of chromatin types.
 
         """
-        my_list = []
-        af = open(filename,'r')
-        pos = af.read().splitlines()
-        for t in range(len(pos)):
-            pos[t] = pos[t].split()
-            my_list.append(pos[t][1])
-
-        return np.array(my_list)
+        with open(filename) as handle:
+            return np.array([line.split()[1] for line in handle if line.strip()])
 
    
     def prob_calculation_IC(self, state):
@@ -708,11 +683,11 @@ class CustomMiChroMTraining:
         Calculates the contact probability matrix and the cross term of the Hessian for the Ideal Chromosome optimization.
         """
 
-        dmax = self.dend - self.dinit
+        dmax = self._n_ic
 
-        self.Pold += self.P
         self.P = 0.5*(1.0 + np.tanh(self.mu*(self.r_cut - distance.cdist(state,state, 'euclidean'))))
         self.P[self.P<self.cutoff] = 0.0
+        self.Pold += self.P
         
         Pi = np.array([])
         for i in range(dmax):
@@ -726,7 +701,7 @@ class CustomMiChroMTraining:
         R"""
         Calculates the contact probability as a function of the genomic distance from simulations for the Ideal Chromosome optimization.
         """
-        dmax = self.dend - self.dinit
+        dmax = self._n_ic
         phi = np.zeros(dmax)
         Pmean = self.Pold/self.Nframes
         for i in range(dmax):
@@ -744,20 +719,9 @@ class CustomMiChroMTraining:
         R"""
         Normalize the matrix for simulation optimization. Here the first neighbor should have the probability of contact P=1.0.
         """
-        matrix = np.nan_to_num(matrix, nan=0, posinf=0, neginf=0)
-        np.fill_diagonal(matrix,0.0)
+        return _normalize_matrix(matrix)
 
-        max_values = np.amax(np.triu(matrix), axis=1)
-        
-        # To avoid division by zero, replace zeros with ones
-        max_values[max_values == 0] = 0.0000001
-        
-        normalized_matrix = np.triu(matrix) / max_values[:, np.newaxis]
-        # return normalized_matrix
-        matrix= normalized_matrix + np.triu(normalized_matrix,k=1).T
-        np.fill_diagonal(matrix,1.0)
-
-        return matrix
+    knight_ruiz_balance = AdamTraining.knight_ruiz_balance
 
     def get_HiC_exp(self, HiC, centerRemove=False, centrange=[0,0], norm=False, cutoff_low=0.0, cutoff_high=1.0, KR=False, neighbors=0):
         R"""
@@ -785,22 +749,8 @@ class CustomMiChroMTraining:
         if KR==True:
             allmap = self.knight_ruiz_balance(allmap)
 
-        if norm==True:
-            r=self.normalize_matrix(allmap)
-
-            for i in range(len(r)-1):
-                maxElem = r[i][i+1]
-                if (maxElem != np.max(r[i])):
-                    for j in range(len(r[i])):
-                        if maxElem != 0.0:
-                            r[i][j] = float(r[i][j] / maxElem)
-                        else:
-                            r[i][j] = 0.0 
-                        if r[i][j] > 1.0:
-                            r[i][j] = np.mean(np.diag(r,k=i))
-
-            rd = np.transpose(r) 
-            self.expHiC = r+rd + np.diag(np.ones(len(r)))
+        if norm:
+            self.expHiC = _contact_probabilities(allmap)
         else:
             self.expHiC = allmap
         
@@ -831,7 +781,7 @@ class CustomMiChroMTraining:
         R"""
         Calculates the contact probability as a function of the genomic distance from the experimental Hi-C for the Ideal Chromosome optimization.
         """
-        dmax = self.dend - self.dinit
+        dmax = self._n_ic
         phi = np.zeros(dmax)
         for i in range(dmax):
              phi[i] =  np.mean(np.diagonal(self.expHiC, offset=(i+self.dinit)))
@@ -839,20 +789,22 @@ class CustomMiChroMTraining:
     
     def get_lambdas_IC(self, exp_map='file.dense', damp=3*10**-7, write_error=True):
         R"""
-        Calculates the Lagrange multipliers for the Ideal Chromosome optimization and returns a array containing the energy values for the IC optimization step.
+        Calculate Lagrange multipliers for an Ideal Chromosome optimization.
+
         Args:
             exp_map (file, required):
                 The experimental Hi-C map with the .dense file. (Default value: :code:`file.dense`).
             damp (float):
                 The learning parameter for the new lambda. (Default value = :math:`3*10**-7`).
-            dmax (float):
-                The maximum distance in the sequence separation (Genomic Distance) to be considered for the convergence of the potential interations. (Default value = 200).    
-                The learning parameter for the new lambda. (Default value = :math:`3*10**-7`).
             write_error (boolean):
                 Flag to write the tolerance and Pearson's correlation values. (Default value: :code:`True`). 
+
+        Returns:
+            :class:`numpy.ndarray`:
+                Energy values for the Ideal Chromosome optimization step.
         """    
         
-        dmax = self.dend - self.dinit
+        dmax = self._n_ic
 
         self.get_HiC_exp(exp_map)
         
@@ -871,7 +823,12 @@ class CustomMiChroMTraining:
         invB = sc.linalg.pinv(B)
 
         self.lambdas_new = np.dot(invB,g)
-        self.lambdas_old = np.genfromtxt(str(self.IClist))
+        if self.IClist is None:
+            raise ValueError("IClist is required to update IC coefficients.")
+        self.lambdas_old = np.loadtxt(self.IClist, ndmin=2)
+        if self.lambdas_old.shape[1] != 1 or len(self.lambdas_old) < dmax:
+            raise ValueError(f"IClist must have one column with at least {dmax} IC coefficients.")
+        self.lambdas_old = self.lambdas_old[:, 0]
         
         lambdas_final = self.lambdas_old[:dmax] - damp*self.lambdas_new
 
@@ -898,14 +855,15 @@ class CustomMiChroMTraining:
         for tt in self.header_types:
             just[tt] = ([i for i, e in enumerate(self.ChromSeq) if e == tt])
 
-        self.Pold += self.P       
-        
         self.P = 0.5*(1.0 + np.tanh(self.mu*(self.r_cut - distance.cdist(state,state, 'euclidean'))))
         self.P[self.P<self.cutoff] = 0.0
+        self.Pold += self.P
         
         vec = []
         for pcount,q in enumerate(itertools.combinations_with_replacement(just.keys(), r=2)):
-            p_instant[ind[0][pcount], ind[1][pcount]] = np.average(self.P[np.ix_(just[q[0]], just[q[1]])])
+            pairs = self.P[np.ix_(just[q[0]], just[q[1]])]
+            if pairs.size:
+                p_instant[ind[0][pcount], ind[1][pcount]] = np.mean(pairs)
             vec.append(p_instant[ind[0][pcount], ind[1][pcount]])
         vec = np.array(vec)
 
@@ -932,7 +890,8 @@ class CustomMiChroMTraining:
             for i, j in itertools.product(just[q[0]],just[q[1]]):
                 phi[ind[0][pcount], ind[1][pcount]] += self.expHiC[i,j]
                 nt += 1
-            phi[ind[0][pcount], ind[1][pcount]] = phi[ind[0][pcount], ind[1][pcount]]/nt
+            if nt:
+                phi[ind[0][pcount], ind[1][pcount]] /= nt
 
         return phi
     
