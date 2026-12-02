@@ -94,6 +94,9 @@ Numerical changes in the 2.0 candidate
   probability target, validate its dimensions, and apply each update once.
   Their sequence/table, replica-file, and launcher arguments are covered by
   small local regression fixtures; these checks do not submit cluster jobs.
+* Single-type parameter tables retain their column label. Force construction,
+  custom training and Adam updates now share a reader that does not mistake
+  characters in a label such as ``A1`` for a delimiter.
 
 Complete validation
 -------------------

@@ -27,6 +27,7 @@ from sklearn.preprocessing import normalize
 import os
 import pandas as pd
 import warnings
+from ._parameter_tables import read_parameter_table
 
 
 def _finite_hic_matrix(matrix):
@@ -419,7 +420,7 @@ class AdamTraining:
 
         grad = self._getGrad()
 
-        self.lambdas = pd.read_csv(Lambdas, sep=None, engine='python')
+        self.lambdas = read_parameter_table(Lambdas)
         newlamb_values = self._update(self.lambdas.values, grad)
 
 
@@ -695,7 +696,7 @@ class CustomMiChroMTraining:
         self.r_cut = rc 
         self.mu  = mu
         
-        tab = pd.read_csv(TypesTable, sep=None, engine='python')
+        tab = read_parameter_table(TypesTable)
         self.header_types = list(tab.columns.values) 
         self.diff_types = set(self.ChromSeq)
 

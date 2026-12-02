@@ -40,6 +40,7 @@ import types
 from textwrap import dedent
 from . import __version__
 from ._pdb_fields import validate_pdb_fields
+from ._parameter_tables import read_parameter_table
 from .CustomReporter import *
 
 def _custom_ic_table(path, n_beads, dinit, dend, max_separation):
@@ -729,7 +730,7 @@ class MiChroM:
         crossLP.addGlobalParameter('lim', 1.0)
         crossLP.setCutoffDistance(CutoffDistance)
 
-        tab = pd.read_csv(TypesTable, sep=None, engine='python')
+        tab = read_parameter_table(TypesTable)
 
         header_types = list(tab.columns.values)
 

@@ -7,7 +7,8 @@ from openmm import unit
 from OpenMiChroM import FullTraining
 from OpenMiChroM.ChromDynamics import MiChroM
 from OpenMiChroM.Integrators import ActiveBrownianIntegrator
-from OpenMiChroM.Optimization import CustomMiChroMTraining, _covariance_pseudoinverse
+from OpenMiChroM.Optimization import AdamTraining, CustomMiChroMTraining, _covariance_pseudoinverse
+from OpenMiChroM._parameter_tables import read_parameter_table
 
 
 def active_system(tmp_path):
@@ -263,3 +264,69 @@ def test_training_update_requires_samples(tmp_path, mode):
     trainer = type_trainer(tmp_path, ["A1", "A1", "B1", "B1"])
     with pytest.raises(ValueError, match="at least one frame"):
         getattr(trainer, f"get_lambdas_{mode}")(tmp_path / "not_read.npy")
+
+
+def test_single_type_table_runs_force_and_fixed_point_training(tmp_path):
+    table = tmp_path / "one_type.csv"
+    table.write_text("A1\n-0.2\n")
+    sequence = tmp_path / "sequence.txt"
+    sequence.write_text("1 A1\n2 A1\n3 A1\n")
+    sim = MiChroM(verbose=False)
+    sim.setup(platform="CPU")
+    sim.saveFolder(str(tmp_path / "simulation"))
+    positions = np.array([[0, 0, 0], [1.2, 0, 0], [2.4, 0, 0]])
+    sim.loadStructure(positions.copy())
+    sim.type_list_letter = ["A1"] * 3
+    sim.diff_types = {"A1"}
+    sim.addCustomTypes(TypesTable=table)
+    sim.createSimulation()
+    energy = sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(unit.kilojoules_per_mole)
+    expected = -0.2 * np.sum((1 + np.tanh(3.22 * (1.78 - np.array([1.2, 1.2, 2.4])))) / 2)
+    assert energy == pytest.approx(expected, rel=1e-6)
+    trainer = CustomMiChroMTraining(sequence, table)
+    assert trainer.header_types == ["A1"]
+    trainer.prob_calculation_types(positions)
+    trainer.prob_calculation_types(positions * 1.2)
+    path = tmp_path / "target.npy"
+    np.save(path, trainer.get_HiC_sim())
+    updated = trainer.get_lambdas_types(path, write_error=False, require_full_rank=True)
+    assert list(updated.columns) == ["A1"]
+    np.testing.assert_allclose(updated.values, [[-0.2]], atol=1e-13)
+
+
+@pytest.mark.parametrize("separator", [",", "\t", " ", "   ", ";"])
+def test_parameter_table_delimiters_are_consistent_across_consumers(tmp_path, separator):
+    table = tmp_path / "parameters.txt"
+    values = np.array([[-0.2, -0.3], [0, -0.4]])
+    table.write_text(separator.join(["A1", "B1"]) + "\n" + "\n".join(
+        separator.join(str(value) for value in row) for row in values) + "\n")
+    result = read_parameter_table(table)
+    assert list(result.columns) == ["A1", "B1"]
+    np.testing.assert_array_equal(result.values, values)
+    sequence = tmp_path / "sequence.txt"
+    sequence.write_text("1 A1\n2 B1\n")
+    trainer = CustomMiChroMTraining(sequence, table)
+    np.testing.assert_array_equal(trainer.lambdas_old, [[-0.2, -0.3], [-0.3, -0.4]])
+    sim = MiChroM(verbose=False)
+    sim.setup(platform="CPU")
+    sim.loadStructure([[0, 0, 0], [1.5, 0, 0]])
+    sim.type_list_letter = ["A1", "B1"]
+    sim.diff_types = {"A1", "B1"}
+    sim.addCustomTypes(TypesTable=table)
+    np.testing.assert_allclose(sim.forceDict["CustomTypes"].getTabulatedFunction(0).getFunctionParameters()[2],
+                               [-0.2, -0.3, -0.3, -0.4])
+
+
+def test_adam_reads_single_column_parameter_without_resniffing_label(tmp_path):
+    table = tmp_path / "one_type.csv"
+    table.write_text("A1\n-0.2\n")
+    trainer = AdamTraining(update_storagePath=tmp_path / "adam")
+    trainer.NFrames = 1
+    trainer.Pi = trainer.phi_exp = np.array([[0.3]])
+    trainer.mask = np.array([[False]])
+    # With only one locus, the existing long-range error diagnostic is 0/0;
+    # the parameter load/update itself must still preserve its one column.
+    with np.errstate(invalid="ignore"):
+        updated = trainer.getLamb(table)
+    assert list(updated.columns) == ["A1"]
+    np.testing.assert_array_equal(updated.values, [[-0.2]])
