@@ -1,31 +1,5 @@
 OpenMiChroM.egg-info
-<<<<<<< HEAD
 # Python cache
 __pycache__/
 *.pyc
 *.pyo
-=======
-__pycache__/
-*.py[cod]
-.pytest_cache/
-build/
-dist/
-docs/_build/
-.DS_Store
-.ipynb_checkpoints/
-/.venv/
-
-# Local runs, not the curated structure and spectrum fixtures.
-/outputs/
-/tests/output/
-pulling-run-*/
-structural_variant_output/
-output_classic_michrom/
-output_chr10/
-output_nucleus/
-/Tutorials/Active_Chromosome_Dynamics/out/
-/Tutorials/Active_Chromosome_Dynamics/test_seq.txt
-/Tutorials/*_Optimization/iteration_*/
-/Tutorials/optimization_data/chr10_100k.dense
-/Tutorials/*_Optimization/apps/juicer_tools*.jar
->>>>>>> prep-2.0
