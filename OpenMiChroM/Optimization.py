@@ -76,6 +76,41 @@ def _balance_contact_matrix(matrix, tol=1e-5, max_iter=100):
     return a
 
 
+def _covariance_pseudoinverse(second_moment, mean, require_full_rank=False):
+    """Invert resolved covariance modes, accounting for moment subtraction.
+
+    The absolute eigenvalue tolerance is ``n * eps * moment_scale``. Using
+    only a tolerance relative to the much smaller covariance can otherwise
+    invert roundoff introduced by ``<PP> - <P><P>``. This is a numerical
+    resolution criterion, not a statistical convergence test.
+    """
+    mean = np.asarray(mean, dtype=float)
+    second_moment = np.asarray(second_moment, dtype=float)
+    if (mean.ndim != 1 or not mean.size or second_moment.shape != (mean.size, mean.size)
+            or not np.isfinite(mean).all() or not np.isfinite(second_moment).all()):
+        raise ValueError("Covariance requires finite mean and second moments with matching, nonempty dimensions.")
+    mean_outer = np.outer(mean, mean)
+    if not np.isfinite(mean_outer).all():
+        raise ValueError("Covariance mean products must be finite.")
+    scale = max(sc.linalg.norm(second_moment, 2), sc.linalg.norm(mean_outer, 2))
+    tolerance = mean.size * np.finfo(float).eps * scale
+    if np.max(np.abs(second_moment - second_moment.T)) > tolerance:
+        raise ValueError("Covariance second moments must be symmetric.")
+    covariance = (second_moment + second_moment.T) * 0.5 - mean_outer
+    eigenvalues, eigenvectors = sc.linalg.eigh(covariance)
+    if eigenvalues[0] < -tolerance:
+        raise ValueError("Covariance is not positive semidefinite beyond numerical roundoff; "
+                         "check that mean and second moments use the same samples and normalization.")
+    resolved = eigenvalues > tolerance
+    rank = int(np.count_nonzero(resolved))
+    if require_full_rank and rank < mean.size:
+        raise ValueError(f"Insufficient sampling: covariance rank {rank}/{mean.size} "
+                         f"at numerical tolerance {tolerance:.3g}. Collect more independent, "
+                         "informative frames or reduce the fitted parameter set before updating coefficients.")
+    vectors = eigenvectors[:, resolved]
+    return (vectors / eigenvalues[resolved]) @ vectors.T
+
+
 class AdamTraining:
     R"""
     The :class:`~.AdamTraining` class performs the parameters training for each selected loci pair interaction. 
@@ -817,7 +852,7 @@ class CustomMiChroMTraining:
              phi[i] =  np.mean(np.diagonal(self.expHiC, offset=(i+self.dinit)))
         return phi
     
-    def get_lambdas_IC(self, exp_map='file.dense', damp=3*10**-7, write_error=True):
+    def get_lambdas_IC(self, exp_map='file.dense', damp=3*10**-7, write_error=True, *, require_full_rank=False):
         R"""
         Calculate Lagrange multipliers for an Ideal Chromosome optimization.
 
@@ -828,12 +863,20 @@ class CustomMiChroMTraining:
                 The learning parameter for the new lambda. (Default value = :math:`3*10**-7`).
             write_error (boolean):
                 Flag to write the tolerance and Pearson's correlation values. (Default value: :code:`True`). 
+            require_full_rank (bool, keyword-only):
+                If True, reject numerically rank-deficient covariance before
+                updating coefficients or writing diagnostics. Collect more
+                independent frames when this check fails. The default False
+                retains pseudoinverse updates in resolved directions. Numerical
+                full rank alone does not establish statistical convergence.
 
         Returns:
             :class:`numpy.ndarray`:
                 Energy values for the Ideal Chromosome optimization step.
         """    
         
+        if self.Nframes < 1:
+            raise ValueError("Accumulate at least one frame before updating IC coefficients.")
         dmax = self._n_ic
 
         self.get_HiC_exp(exp_map)
@@ -844,13 +887,8 @@ class CustomMiChroMTraining:
         
         g = -phi_sim + phi_exp   # *1/beta = 1     
     
-        B = np.zeros((dmax,dmax))
         PiPj_mean = self.get_PiPj_sim_IC()
-
-        for i, j in itertools.product(range(dmax),range(dmax)):
-            B[i,j] = PiPj_mean[i,j] - (phi_sim[i]*phi_sim[j])
-         
-        invB = sc.linalg.pinv(B)
+        invB = _covariance_pseudoinverse(PiPj_mean, phi_sim, require_full_rank=require_full_rank)
 
         self.lambdas_new = np.dot(invB,g)
         if self.IClist is None:
@@ -964,10 +1002,19 @@ class CustomMiChroMTraining:
 
         return(pearsonr(a1,a2)[0])
         
-    def get_lambdas_types(self, exp_map, damp=5*10**-7, write_error=True):
+    def get_lambdas_types(self, exp_map, damp=5*10**-7, write_error=True, *, require_full_rank=False):
         R"""
         Calculates the Lagrange multipliers of each type-to-type interaction and returns the matrix containing the energy values for the optimization step.
+
+        ``require_full_rank=True`` rejects numerically rank-deficient covariance
+        before updating coefficients or writing diagnostics. Collect more
+        independent, informative frames or reduce the fitted parameter set
+        (including absent types) if it fails. The default False preserves
+        pseudoinverse updates in resolved directions. Numerical full rank alone
+        does not establish statistical convergence. ``damp`` is unchanged.
         """
+        if self.Nframes < 1:
+            raise ValueError("Accumulate at least one frame before updating type coefficients.")
         self.get_HiC_exp(exp_map)
         
         phi_exp = self.calc_phi_exp_types()
@@ -986,11 +1033,7 @@ class CustomMiChroMTraining:
            
         phi_sim_linear = np.array(phi_sim_linear)
 
-        Pi2_mean = np.outer(phi_sim_linear,phi_sim_linear)
-
-        B = PiPj_mean - Pi2_mean
-    
-        invB = sc.linalg.pinv(B)
+        invB = _covariance_pseudoinverse(PiPj_mean, phi_sim_linear, require_full_rank=require_full_rank)
 
         if write_error:
             tolerance = np.sum(np.absolute(g))/np.sum(phi_exp)

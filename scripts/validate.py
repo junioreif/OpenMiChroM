@@ -113,11 +113,21 @@ import numpy as np
 from OpenMiChroM import CndbTools, FullTraining
 from OpenMiChroM.ChromDynamics import MiChroM
 from OpenMiChroM.Integrators import ActiveBrownianIntegrator
+from OpenMiChroM.Optimization import CustomMiChroMTraining
+from pathlib import Path
 
 np.save("target.npy", np.ones((4, 4)))
 trainer = FullTraining("target.npy")
 trainer.probCalc(np.arange(12, dtype=float).reshape(4, 3))
 assert trainer.NFrames == 1
+Path("sequence.txt").write_text("1 A1\\n2 A1\\n3 A1\\n")
+Path("types.csv").write_text("A1\\n-0.2\\n")
+types = CustomMiChroMTraining("sequence.txt", "types.csv")
+for spacing in (0.7, 1.2):
+    types.prob_calculation_types([[0, 0, 0], [spacing, 0, 0], [2 * spacing, 0, 0]])
+np.save("fixed-point.npy", types.get_HiC_sim())
+update = types.get_lambdas_types("fixed-point.npy", write_error=False, require_full_rank=True)
+np.testing.assert_allclose(update, [[-0.2]], atol=1e-12)
 sim = MiChroM(verbose=False)
 sim.setup(platform="CPU", integrator=ActiveBrownianIntegrator())
 sim.loadStructure([[0, 0, 0], [1, 0, 0], [2, 0, 0]])

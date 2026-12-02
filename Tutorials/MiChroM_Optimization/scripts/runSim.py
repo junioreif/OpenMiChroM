@@ -37,7 +37,7 @@ for _ in range(n_blocks):
     sim.run(nsteps=block, report=False, blockSize=block)
 
 
-opt = CustomMiChroMTraining(ChromSeq=seqFile,
+opt = CustomMiChroMTraining(ChromSeq=seqFile, TypesTable=lambdaFile,
                             mu=3.22, rc = 1.78)
 
 block = 1000

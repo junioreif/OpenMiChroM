@@ -7,7 +7,7 @@ from openmm import unit
 from OpenMiChroM import FullTraining
 from OpenMiChroM.ChromDynamics import MiChroM
 from OpenMiChroM.Integrators import ActiveBrownianIntegrator
-from OpenMiChroM.Optimization import CustomMiChroMTraining
+from OpenMiChroM.Optimization import CustomMiChroMTraining, _covariance_pseudoinverse
 
 
 def active_system(tmp_path):
@@ -105,12 +105,12 @@ def test_switching_to_langevin_before_context_does_not_retain_active_policy(tmp_
         assert np.isfinite(velocities).all() and np.any(velocities != 0)
 
 
-def type_trainer(tmp_path, sequence):
+def type_trainer(tmp_path, sequence, **kwargs):
     seq = tmp_path / "seq.txt"
     seq.write_text("".join(f"{i} {kind}\n" for i, kind in enumerate(sequence, 1)))
     types = tmp_path / "types.csv"
     types.write_text("A1,B1\n-0.2,-0.3\n0,-0.4\n")
-    return CustomMiChroMTraining(seq, types)
+    return CustomMiChroMTraining(seq, types, **kwargs)
 
 
 def test_type_training_has_identical_target_as_fixed_point(tmp_path):
@@ -182,3 +182,84 @@ def test_full_training_reloading_target_resets_statistics(tmp_path):
     np.testing.assert_array_equal(trainer.Pi, 0)
     trainer.probCalc(state)
     np.testing.assert_allclose(trainer.getLambdas().toarray(), 0, atol=1e-13)
+
+
+@pytest.mark.parametrize("mode", ["IC", "types"])
+def test_well_conditioned_training_has_known_covariance_update(tmp_path, mode):
+    params = tmp_path / "ic.dat"
+    np.savetxt(params, [-0.2, -0.3])
+    trainer = type_trainer(tmp_path, ["A1", "A1", "B1", "B1"],
+                           IClist=params, dinit=1, dend=2)
+    count = 2 if mode == "IC" else 3
+    mean = np.arange(count) * 0.1 + 0.3
+    samples = np.concatenate([mean + np.eye(count) * 0.1, mean - np.eye(count) * 0.1])
+    covariance = np.cov(samples, rowvar=False, bias=True)
+    gradient = np.arange(1, count + 1) * 0.01
+    trainer.Nframes = len(samples)
+    target = np.zeros((4, 4))
+    if mode == "IC":
+        for offset, (average, experimental) in enumerate(zip(mean, mean + gradient), 1):
+            rows, cols = np.arange(4 - offset), np.arange(offset, 4)
+            trainer.Pold[rows, cols] = trainer.Pold[cols, rows] = average * len(samples)
+            target[rows, cols] = target[cols, rows] = experimental
+        trainer.PiPj_IC = samples.T @ samples
+        initial = np.loadtxt(params)
+    else:
+        trainer.Pold_type[np.triu_indices(2)] = mean * len(samples)
+        trainer.PiPj_type = samples.T @ samples
+        target[:2, :2] = mean[0] + gradient[0]
+        target[:2, 2:] = target[2:, :2] = mean[1] + gradient[1]
+        target[2:, 2:] = mean[2] + gradient[2]
+        initial = trainer.lambdas_old[np.triu_indices(2)].copy()
+    path = tmp_path / "target.npy"
+    np.save(path, target)
+    updated = getattr(trainer, f"get_lambdas_{mode}")(path, damp=0.2, write_error=False, require_full_rank=True)
+    actual = updated if mode == "IC" else updated.values[np.triu_indices(2)]
+    np.testing.assert_allclose(actual, initial - 0.2 * np.linalg.solve(covariance, gradient), atol=1e-12)
+
+
+def test_covariance_inverse_omits_moment_cancellation_modes():
+    mean = np.array([1.0, 0.5])
+    moments = np.outer(mean, mean) + np.diag([1e-12, 1e-16])
+    inverse = _covariance_pseudoinverse(moments, mean)
+    expected = np.diag([1 / (moments[0, 0] - 1), 0])
+    np.testing.assert_allclose(inverse, expected)
+    # A relative-only covariance cutoff would invert the spurious second mode.
+    assert np.linalg.pinv(moments - np.outer(mean, mean))[1, 1] > 1e15
+    with pytest.raises(ValueError, match="covariance rank 1/2"):
+        _covariance_pseudoinverse(moments, mean, require_full_rank=True)
+
+
+@pytest.mark.parametrize("moments, mean, message", [
+    ([[np.nan]], [0], "finite"),
+    ([[0.2]], [np.inf], "finite"),
+    ([[0.1]], [0.5], "positive semidefinite"),
+    ([[1, 0.2], [0.3, 1]], [0, 0], "symmetric"),
+])
+def test_invalid_training_moments_fail_explicitly(moments, mean, message):
+    with pytest.raises(ValueError, match=message):
+        _covariance_pseudoinverse(moments, mean)
+
+
+@pytest.mark.parametrize("mode", ["IC", "types"])
+def test_required_covariance_rank_fails_before_update_or_output(tmp_path, monkeypatch, mode):
+    monkeypatch.chdir(tmp_path)
+    params = tmp_path / "ic.dat"
+    np.savetxt(params, [-0.2, -0.3])
+    trainer = type_trainer(tmp_path, ["A1", "A1", "B1", "B1"],
+                           IClist=params, dinit=1, dend=2)
+    positions = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]])
+    getattr(trainer, f"prob_calculation_{mode}")(positions)
+    path = tmp_path / "target.npy"
+    np.save(path, trainer.get_HiC_sim())
+    with pytest.raises(ValueError, match="Insufficient sampling.*covariance rank"):
+        getattr(trainer, f"get_lambdas_{mode}")(path, require_full_rank=True)
+    assert not hasattr(trainer, "lambdas_new")
+    assert not list(tmp_path.glob("tolerance_and_pearson*"))
+
+
+@pytest.mark.parametrize("mode", ["IC", "types"])
+def test_training_update_requires_samples(tmp_path, mode):
+    trainer = type_trainer(tmp_path, ["A1", "A1", "B1", "B1"])
+    with pytest.raises(ValueError, match="at least one frame"):
+        getattr(trainer, f"get_lambdas_{mode}")(tmp_path / "not_read.npy")

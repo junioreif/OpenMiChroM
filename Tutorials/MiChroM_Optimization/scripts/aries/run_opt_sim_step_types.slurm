@@ -47,10 +47,10 @@ echo "IN dir is $IN"
 echo "Number of replicas is $max_replicas"
 df -h
 
-# args: sequence_file iteration_number dense_file
+# args: sequence_file iteration_number normalized_probability_npy
 sequence=$1
 iteration=$2
-dense=$3
+probability_target=$3
 
 while [ $iteration -lt 40 ] && [ -e ./lambdas/lambda_$iteration ]; 
 do
@@ -74,7 +74,7 @@ do
 
 	mkdir hic phi &> /dev/null
 
-	python run_opt_step_types.py $iteration ./lambdas/ $sequence $dense output_${iteration}_*
+	python run_opt_step_types.py "$iteration" ./lambdas/ "$sequence" "$probability_target" output_${iteration}_*
 
 	iteration=$(($iteration+1))
     echo "Next_iteration is $iteration"

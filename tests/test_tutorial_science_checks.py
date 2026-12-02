@@ -97,3 +97,90 @@ def test_optimization_uses_one_normalized_target(tmp_path, monkeypatch):
                    for source in comparison_cells)
     finally:
         plt.close("all")
+
+
+@pytest.mark.parametrize("cell_id,trainer_name,parameter_name", [
+    ("6bf839f44dae", "inversion", "lambdas"),
+    ("6f4747b4d832", "inversion_ic", "lambdas_ic"),
+])
+def test_reduced_optimization_explicitly_skips_underdetermined_updates(
+    cell_id, trainer_name, parameter_name, capsys,
+):
+    calls = []
+    trainer = SimpleNamespace(get_HiC_exp=lambda path: calls.append(path))
+    namespace = {trainer_name: trainer, "TUTORIAL_FAST": True, "probability_path": "target.npy"}
+    exec(cell_source("MiChroM_Optimization/Tutorial_MiChroM_Optimization.ipynb", cell_id), namespace)
+    assert namespace[parameter_name] is None
+    assert calls == ["target.npy"]
+    assert "skipped" in capsys.readouterr().out
+
+
+def test_reduced_optimization_writes_no_parameter_files(tmp_path, monkeypatch, capsys):
+    path = "MiChroM_Optimization/Tutorial_MiChroM_Optimization.ipynb"
+    monkeypatch.chdir(tmp_path)
+    for cell_id, name in (("b7ae4d07fb22", "lambdas"), ("3306d770569b", "lambdas_ic")):
+        code = cell_source(path, cell_id)
+        save_block = code[code.index(f"if {name} is not None:"):]
+        exec(save_block, {name: None, "np": np})
+    namespace = {"lambdas_ic": None, "np": np}
+    exec(cell_source(path, "577c66fd06c6"), namespace)
+    assert not list(tmp_path.iterdir())
+    assert "popt" not in namespace and "y" not in namespace
+    assert "fit skipped" in capsys.readouterr().out
+    exec(cell_source(path, "6d1fc7e26919"), {"lambdas": None})
+    assert "update was skipped" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cell_id,trainer_name,method", [
+    ("6bf839f44dae", "inversion", "get_lambdas_types"),
+    ("6f4747b4d832", "inversion_ic", "get_lambdas_IC"),
+])
+def test_production_tutorial_requires_informative_covariance(cell_id, trainer_name, method):
+    calls = []
+    def update(**kwargs):
+        calls.append(kwargs)
+        return np.zeros(198)
+    trainer = SimpleNamespace(**{method: update})
+    namespace = {trainer_name: trainer, "TUTORIAL_FAST": False, "probability_path": "target.npy"}
+    exec(cell_source("MiChroM_Optimization/Tutorial_MiChroM_Optimization.ipynb", cell_id), namespace)
+    assert calls[0]["require_full_rank"] is True
+
+
+def test_full_inversion_plots_the_actual_training_target():
+    from OpenMiChroM.Optimization import AdamTraining
+
+    path = "Full_Inversion_Optimization/Tutorial_Full_Inversion_Optimization.ipynb"
+    dense_path = ROOT / "optimization_data/chr10_first512_100k.dense.gz"
+    namespace = dict(np=np, plt=plt, mpl=matplotlib, AdamTraining=AdamTraining,
+                     dense_path=dense_path, FULL_CHROMOSOME=False)
+    try:
+        exec(cell_source(path, "3a452a60f947"), namespace)
+        opt = AdamTraining(mu=3.22, rc=1.78, eta=0.01, it=1)
+        opt.getHiCexp(dense_path)
+        np.testing.assert_array_equal(namespace["r"], opt.expHiC)
+        namespace["opt2"] = opt
+        exec(cell_source(path, "130fc6dd0e17"), namespace)
+        np.testing.assert_array_equal(namespace["r"], opt.expHiC)
+    finally:
+        plt.close("all")
+
+
+def test_ic_contact_plot_uses_actual_genomic_separations(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "iteration_ic_0").mkdir()
+    target = tmp_path / "target.npy"
+    np.save(target, np.eye(8))
+    trainer = SimpleNamespace(dinit=3, calc_phi_sim_IC=lambda: np.full(5, .1),
+                              calc_phi_exp_IC=lambda: np.full(5, .2),
+                              get_HiC_sim=lambda: np.eye(8))
+    fig, axes = plt.subplots()
+    namespace = dict(np=np, plt=plt, mpl=matplotlib, inversion_ic=trainer,
+                     probability_path=target, lambdas_ic=None)
+    try:
+        code = cell_source("MiChroM_Optimization/Tutorial_MiChroM_Optimization.ipynb", "3306d770569b")
+        exec(code, namespace)
+        assert len(axes.lines) == 2
+        for line in axes.lines:
+            np.testing.assert_array_equal(line.get_xdata(), np.arange(3, 8))
+    finally:
+        plt.close("all")
