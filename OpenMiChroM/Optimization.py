@@ -27,6 +27,7 @@ from sklearn.preprocessing import normalize
 import os
 import pandas as pd
 import warnings
+import tempfile
 from ._parameter_tables import read_parameter_table
 
 
@@ -77,14 +78,86 @@ def _balance_contact_matrix(matrix, tol=1e-5, max_iter=100):
     return a
 
 
-def _covariance_pseudoinverse(second_moment, mean, require_full_rank=False):
-    """Invert resolved covariance modes, accounting for moment subtraction.
+def _summation_roundoff(sample_count):
+    """Gamma_(N+1) bound including products, N-term sums and normalization."""
+    if (isinstance(sample_count, (bool, np.bool_))
+            or not isinstance(sample_count, (int, np.integer)) or sample_count < 1):
+        raise ValueError("The sample count must be a positive integer.")
+    error = (sample_count + 1) * np.finfo(float).eps
+    if error >= 1:
+        raise ValueError("The sample count is too large for a floating-point error bound.")
+    return error / (1 - error)
 
-    The absolute eigenvalue tolerance is ``n * eps * moment_scale``. Using
-    only a tolerance relative to the much smaller covariance can otherwise
-    invert roundoff introduced by ``<PP> - <P><P>``. This is a numerical
-    resolution criterion, not a statistical convergence test.
+
+def _raw_covariance_roundoff(gamma):
+    # One second moment and two mean factors give 3*gamma + gamma**2;
+    # the product and subtraction add at most three more rounding terms.
+    return 3 * gamma + gamma**2 + 3 * np.finfo(float).eps * (1 + gamma) ** 2
+
+
+class _OnlineCovariance:
+    """Population covariance from centered, symmetric Welford updates.
+
+    Raw moment arrays remain available for the existing replica-file API.
+    When those arrays were loaded or modified externally, use their explicit
+    sample count and the conservative raw-moment error bound instead.
     """
+
+    def __init__(self):
+        self.count = 0
+        self.mean = None
+        self.scatter = None
+
+    def add(self, value, previous_count):
+        value = np.asarray(value, dtype=float)
+        if not np.isfinite(value).all():
+            raise ValueError("Training observables must be finite.")
+        if previous_count == 0:
+            self.count = 1
+            self.mean = value.copy()
+            self.scatter = np.zeros((value.size, value.size))
+        elif self.count == previous_count:
+            self.count += 1
+            delta = value - self.mean
+            self.mean += delta / self.count
+            self.scatter += np.outer(delta, delta) * (previous_count / self.count)
+        else:
+            # Appending to imported sums cannot recover their lost precision.
+            self.count = -1
+
+    def statistics(self, count, mean, second_moment):
+        gamma = _summation_roundoff(count)
+        if self.count == 0:
+            return mean, None  # Legacy/precomputed replica sums.
+        if self.count == count:
+            covariance = self.scatter / count
+            expected = covariance + np.outer(self.mean, self.mean)
+            # Compare at the precision available in the raw sums. This also
+            # detects externally changed public arrays without ignoring them.
+            rtol = _raw_covariance_roundoff(gamma)
+            if (np.allclose(mean, self.mean, rtol=rtol, atol=0)
+                    and np.allclose(second_moment, expected, rtol=rtol, atol=0)):
+                return self.mean.copy(), covariance
+        warnings.warn("Training sums or frame count were modified outside sampling; "
+                      "using the conservative raw-moment covariance error bound.",
+                      RuntimeWarning, stacklevel=3)
+        return mean, None
+
+
+def _covariance_pseudoinverse(second_moment, mean, require_full_rank=False, *,
+                              sample_count=1, covariance=None):
+    """Invert resolved population covariance modes, without fitting roundoff.
+
+    Internally sampled data supplies centered covariance. Imported raw moments
+    need a subtraction-error bound. Gamma_(N+1) = (N+1)*eps/(1-(N+1)*eps)
+    allows for the N-term sums, products and normalization. The two mean
+    factors, second moment and final subtraction give
+    ``3*gamma + gamma**2 + 3*eps*(1+gamma)**2`` times the moment scale, with
+    a dimension factor for the eigensolve. Information lost in saved raw sums
+    cannot be recovered. Neither numerical rank nor this bound establishes
+    statistical convergence.
+    """
+    gamma = _summation_roundoff(sample_count)
     mean = np.asarray(mean, dtype=float)
     second_moment = np.asarray(second_moment, dtype=float)
     if (mean.ndim != 1 or not mean.size or second_moment.shape != (mean.size, mean.size)
@@ -94,10 +167,20 @@ def _covariance_pseudoinverse(second_moment, mean, require_full_rank=False):
     if not np.isfinite(mean_outer).all():
         raise ValueError("Covariance mean products must be finite.")
     scale = max(sc.linalg.norm(second_moment, 2), sc.linalg.norm(mean_outer, 2))
-    tolerance = mean.size * np.finfo(float).eps * scale
+    tolerance = mean.size * _raw_covariance_roundoff(gamma) * scale
     if np.max(np.abs(second_moment - second_moment.T)) > tolerance:
         raise ValueError("Covariance second moments must be symmetric.")
-    covariance = (second_moment + second_moment.T) * 0.5 - mean_outer
+    if covariance is None:
+        covariance = (second_moment + second_moment.T) * 0.5 - mean_outer
+    else:
+        covariance = np.asarray(covariance, dtype=float)
+        if covariance.shape != second_moment.shape or not np.isfinite(covariance).all():
+            raise ValueError("Centered covariance must be finite and match the moment dimensions.")
+        scale = sc.linalg.norm(covariance, 2)
+        tolerance = mean.size * (gamma + np.finfo(float).eps) * scale
+        if np.max(np.abs(covariance - covariance.T)) > tolerance:
+            raise ValueError("Centered covariance must be symmetric.")
+        covariance = (covariance + covariance.T) * 0.5
     eigenvalues, eigenvectors = sc.linalg.eigh(covariance)
     if eigenvalues[0] < -tolerance:
         raise ValueError("Covariance is not positive semidefinite beyond numerical roundoff; "
@@ -175,77 +258,127 @@ class AdamTraining:
 
 
         
+    def _acquire_checkpoint_marker(self):
+        """Exclude readers/writers; retain failed-publication markers for review."""
+        marker = os.path.join(self.adamStorage, '.checkpoint-in-progress')
+        try:
+            with open(marker, 'x') as handle:
+                handle.write('Adam checkpoint operation in progress.\n')
+        except FileExistsError as exc:
+            raise RuntimeError(
+                f"Adam checkpoint is incomplete or in use: {marker}. "
+                "Do not resume from these files until a complete checkpoint is "
+                "verified/restored; use a new storage directory to start over."
+            ) from exc
+        return marker
+
     def _saveParams(self, iteration, moment, velocity):
+        """Stage all legacy files and fail closed after a partial publication.
+
+        Individual replacements are atomic, not the three-file checkpoint.
+        A marker remains if publication is interrupted, so subsequent readers
+        reject mixed generations. This is not a durable filesystem transaction.
+        """
         if self.updateNeeded == False:
             return
-    
-        with open(f'{self.adamStorage}/iteration.txt', 'w') as f:
-            f.write(str(iteration))
-        np.savetxt(f'{self.adamStorage}/moment.txt', moment)
-        np.savetxt(f'{self.adamStorage}/velocity.txt', velocity)
+        marker = self._acquire_checkpoint_marker()
+        publication_started = False
+        try:
+            with tempfile.TemporaryDirectory(prefix='.adam-stage-', dir=self.adamStorage) as staged:
+                for name, value in (('iteration.txt', iteration), ('moment.txt', moment),
+                                    ('velocity.txt', velocity)):
+                    with open(os.path.join(staged, name), 'w') as handle:
+                        if name == 'iteration.txt':
+                            handle.write(str(value))
+                        else:
+                            np.savetxt(handle, value)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                publication_started = True
+                for name in ('moment.txt', 'velocity.txt', 'iteration.txt'):
+                    os.replace(os.path.join(staged, name), os.path.join(self.adamStorage, name))
+            os.unlink(marker)
+        except BaseException:
+            # Before replacement begins, the old checkpoint is still intact.
+            # Once publication starts, never guess which files reached disk.
+            if not publication_started:
+                os.unlink(marker)
+            raise
 
-
-                
     def _getParams(self):
         if self.updateNeeded == False:
             print('Adam Parameter Updating was not needed updateNeeded set to False')
             return
 
-        iteration_file = f'{self.adamStorage}/iteration.txt'
-        if not os.path.exists(iteration_file) or os.stat(iteration_file).st_size == 0:
-            print(f'Warning: {iteration_file} does not exist or is empty. Starting from iteration 1.')
-            self.t = 1
-            return
-
-        with open(iteration_file, 'r') as f:
-            try:
-                self.t = int(f.read().strip())
-            except ValueError:
-                print(f'Warning: {iteration_file} contains invalid data. Starting from iteration 1.')
+        marker = self._acquire_checkpoint_marker()
+        try:
+            iteration_file = f'{self.adamStorage}/iteration.txt'
+            moment_file = f'{self.adamStorage}/moment.txt'
+            velocity_file = f'{self.adamStorage}/velocity.txt'
+            if not os.path.exists(iteration_file):
+                if os.path.lexists(moment_file) or os.path.lexists(velocity_file):
+                    raise ValueError('Incomplete Adam checkpoint: iteration.txt is missing.')
+                print(f'Warning: {iteration_file} does not exist. Starting from iteration 1.')
                 self.t = 1
-
-        if self.t == 1:
-            return
-
-        self.m_dw = np.loadtxt(f'{self.adamStorage}/moment.txt')
-        self.v_dw = np.loadtxt(f'{self.adamStorage}/velocity.txt')
+                return
+            try:
+                with open(iteration_file, 'r') as handle:
+                    iteration = int(handle.read().strip())
+                if iteration < 1:
+                    raise ValueError
+            except ValueError as exc:
+                raise ValueError('Invalid Adam checkpoint: iteration must be a positive integer.') from exc
+            if iteration == 1 and not (os.path.exists(moment_file) or os.path.exists(velocity_file)):
+                self.t = 1
+                return
+            try:
+                moment = np.loadtxt(moment_file, ndmin=2)
+                velocity = np.loadtxt(velocity_file, ndmin=2)
+            except (OSError, ValueError) as exc:
+                raise ValueError('Incomplete or invalid Adam checkpoint moment files.') from exc
+            if (not moment.size or moment.shape != velocity.shape
+                    or not np.isfinite(moment).all() or not np.isfinite(velocity).all()
+                    or np.any(velocity < 0)):
+                raise ValueError('Adam checkpoint moments must be finite with matching shapes '
+                                 'and nonnegative second moments.')
+            self.t, self.m_dw, self.v_dw = iteration, moment, velocity
+        finally:
+            os.unlink(marker)
             
         
     def _update(self, w, dw):
-        R"""Adam optimization step. This function updates weights and biases for each step.
-        """
-
-
-        if self.m_dw is None:
-            self.m_dw = np.zeros(np.shape(dw))
-            self.v_dw = np.zeros(np.shape(dw))
-            
-        ## dw, db are from current minibatch
-        ## momentum beta 1
-        # *** weights *** #
-        self.m_dw = self.beta1*self.m_dw + (1-self.beta1)*dw
-
-        ## rms beta 2
-        # *** weights *** #
-        self.v_dw = self.beta2*self.v_dw + (1-self.beta2)*(dw**2)
-        
-
-        ## weight correction
-        m_dw_corr = self.m_dw/(1-self.beta1**self.t)
-        v_dw_corr = self.v_dw/(1-self.beta2**self.t)
-
-        ## update weights
-        if self.method == 'qh':
-            #QH Adam
-            w = w - (self.eta * ((1 - self.v_1) * dw + self.v_1 * m_dw_corr) / (np.sqrt((1 - self.v_2) * np.power(dw, 2) + self.v_2 * v_dw_corr) + self.epsilon))
-        else: # else just in case theres a type error it would go to the default adam weight calculation
-            # Adam
-             w = w - self.eta*(m_dw_corr/(np.sqrt(v_dw_corr)+self.epsilon))
-        
+        """Validate an Adam step before changing or persisting optimizer state."""
+        w, dw = np.asarray(w, dtype=float), np.asarray(dw, dtype=float)
+        if w.shape != dw.shape or not np.isfinite(w).all() or not np.isfinite(dw).all():
+            raise ValueError("Adam weights and gradients must be finite and have matching shapes.")
+        if (not np.isfinite([self.eta, self.beta1, self.beta2, self.epsilon]).all()
+                or not 0 <= self.beta1 < 1 or not 0 <= self.beta2 < 1 or self.epsilon <= 0
+                or not isinstance(self.t, (int, np.integer)) or self.t < 1):
+            raise ValueError("Adam requires finite hyperparameters, 0 <= beta < 1, "
+                             "positive epsilon and a positive integer iteration.")
+        moment = np.zeros_like(dw) if self.m_dw is None else np.asarray(self.m_dw)
+        velocity = np.zeros_like(dw) if self.v_dw is None else np.asarray(self.v_dw)
+        if (moment.shape != dw.shape or velocity.shape != dw.shape
+                or not np.isfinite(moment).all() or not np.isfinite(velocity).all()
+                or np.any(velocity < 0)):
+            raise ValueError("Adam stored moments must be finite, match the gradient, "
+                             "and have nonnegative second moments.")
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            moment = self.beta1 * moment + (1 - self.beta1) * dw
+            velocity = self.beta2 * velocity + (1 - self.beta2) * dw**2
+            m_corr = moment / (1 - self.beta1**self.t)
+            v_corr = velocity / (1 - self.beta2**self.t)
+            if self.method == 'qh':
+                updated = w - self.eta * ((1 - self.v_1) * dw + self.v_1 * m_corr) / (
+                    np.sqrt((1 - self.v_2) * dw**2 + self.v_2 * v_corr) + self.epsilon)
+            else:
+                updated = w - self.eta * m_corr / (np.sqrt(v_corr) + self.epsilon)
+        if not all(np.isfinite(value).all() for value in (moment, velocity, m_corr, v_corr, updated)):
+            raise ValueError("Adam update and moments must remain finite; optimizer state was not changed.")
+        self._saveParams(self.t + 1, moment, velocity)
+        self.m_dw, self.v_dw = moment, velocity
         self.t += 1
-        
-        self._saveParams(self.t, self.m_dw, self.v_dw)
-        return w
+        return updated
 
     def getPars(self, HiC, centerRemove=False, centrange=[0,0], cutoff='deprecate', norm=True, cutoff_low=0.0, cutoff_high=1.0, KR=False, neighbors=0):
         R"""
@@ -390,7 +523,12 @@ class AdamTraining:
         Calculates the contact probability matrix for a given state.
         """
 
+        state = np.asarray(state, dtype=float)
+        if state.shape != (self.phi_exp.shape[0], 3) or not np.isfinite(state).all():
+            raise ValueError("state must contain one finite 3D position per bead in the target map.")
         Pi = 0.5*(1.0 + np.tanh(self.mu*(self.rc - distance.cdist(state,state, 'euclidean'))))
+        if not np.isfinite(Pi).all():
+            raise ValueError("Contact probabilities must be finite.")
     
         self.Pi += Pi
         self.NFrames += 1
@@ -415,28 +553,31 @@ class AdamTraining:
             :math:`(N,N)` :class:`numpy.ndarray`:
                 Returns an updated matrix of interactions between each pair of bead.
         """
-        self.phi_sim = self.Pi/self.NFrames
-        self.phi_sim[self.mask] = 0.0
-
-        grad = self._getGrad()
-
-        self.lambdas = read_parameter_table(Lambdas)
-        newlamb_values = self._update(self.lambdas.values, grad)
-
-
-
-        if fixedPoints == None:
-            lamb  = pd.DataFrame(newlamb_values,columns=list(self.lambdas.columns.values))
-        else:
-            for p in fixedPoints: #fixedPoints is a list of tuples for iteraction fixed i,j
-                self.mask[p] = True
-
-            lambs_final = np.where(self.mask,self.lambdas.values, newlamb_values)
-            lamb  = pd.DataFrame(lambs_final,columns=list(self.lambdas.columns.values))
-
-        self.error = np.sum(np.absolute(np.triu(self.phi_sim, k=3) - np.triu(self.phi_exp, k=3)))/np.sum(np.triu(self.phi_exp, k=3))
-
-        return (lamb)
+        if self.NFrames < 1:
+            raise ValueError("Accumulate at least one frame before updating Adam coefficients.")
+        _summation_roundoff(self.NFrames)
+        if (self.Pi.shape != self.phi_exp.shape or not np.isfinite(self.Pi).all()
+                or not np.isfinite(self.phi_exp).all()):
+            raise ValueError("Experimental and accumulated contact maps must be finite and have matching shapes.")
+        phi_sim = np.where(self.mask, 0.0, self.Pi / self.NFrames)
+        lambdas = read_parameter_table(Lambdas)
+        if lambdas.shape != self.phi_exp.shape or not np.isfinite(lambdas.values).all():
+            raise ValueError("Adam coefficient table must be finite and match the contact map.")
+        mask = self.mask.copy()
+        if fixedPoints is not None:
+            for pair in fixedPoints:
+                if (len(pair) != 2 or any(not isinstance(i, (int, np.integer))
+                                         or not 0 <= i < len(mask) for i in pair)):
+                    raise ValueError("Fixed points must be pairs of in-range bead indices.")
+                mask[tuple(pair)] = True
+        updated = self._update(lambdas.values, self.phi_exp - phi_sim)
+        if fixedPoints is not None:
+            updated = np.where(mask, lambdas.values, updated)
+        self.phi_sim, self.lambdas, self.mask = phi_sim, lambdas, mask
+        denominator = np.sum(np.triu(self.phi_exp, k=3))
+        self.error = (np.sum(np.abs(np.triu(phi_sim - self.phi_exp, k=3))) / denominator
+                      if denominator else np.nan)
+        return pd.DataFrame(updated, columns=list(lambdas.columns))
 
 class FullTraining:
     R"""
@@ -514,6 +655,7 @@ class FullTraining:
         self.Prob_dist = np.zeros(self.hic_sparse.shape)
         self.PiPj = np.zeros((self.size,self.size))
         self.NFrames = 0
+        self._covariance = _OnlineCovariance()
 
     def createInitialLambda(self, sequenceFile, outputPath=".", initialGuess=0.0, baseLine=-0.2):
         """Save ``lambda_0`` and return the symmetric initial interaction table."""
@@ -592,7 +734,7 @@ class FullTraining:
         for i in self.ind:
             Pi.append(Prob[i[0], i[1]])
         Pi = np.array(Pi)
-    
+        self._covariance.add(Pi, self.NFrames)
 
         PiPj = np.outer(Pi,Pi)
         self.PiPj += PiPj                                       
@@ -630,24 +772,24 @@ class FullTraining:
 
 
         
-    def getLambdas(self):
+    def getLambdas(self, *, require_full_rank=False):
         R"""
         Calculates the Lagrange multipliers of each selected interaction and returns the matrix containing the energy values for the optimization step.
+
+        ``require_full_rank=True`` rejects unresolved covariance modes. The
+        default retains pseudoinverse updates only in resolved directions.
+        Neither mode establishes statistical convergence.
         """
         if not self.NFrames:
             raise ValueError("Accumulate at least one frame before updating coefficients.")
         self.phi_exp = self.values
-        self.phi_sim = self.Pi/self.NFrames
+        PiPj_mean = self.PiPj / self.NFrames
+        self.phi_sim, covariance = self._covariance.statistics(
+            self.NFrames, self.Pi / self.NFrames, PiPj_mean)
         gij = self.phi_exp - self.phi_sim
-        
-
-        Pi2_mean = np.outer(self.phi_sim,self.phi_sim)
-
-        PiPj_mean = self.PiPj/self.NFrames
-
-        Bij = PiPj_mean - Pi2_mean
-        
-        invBij = sc.linalg.pinvh(Bij)
+        invBij = _covariance_pseudoinverse(
+            PiPj_mean, self.phi_sim, require_full_rank=require_full_rank,
+            sample_count=self.NFrames, covariance=covariance)
 
         lambdas = np.matmul(invBij, gij)
 
@@ -715,6 +857,8 @@ class CustomMiChroMTraining:
         self.n_inter = int(self.n_types*(self.n_types-1)/2 + self.n_types)
         self.Pold_type = np.zeros((self.n_types, self.n_types))
         self.PiPj_type = np.zeros((self.n_inter,self.n_inter))
+        self._type_covariance = _OnlineCovariance()
+        self._ic_covariance = _OnlineCovariance()
         self.Nframes = 0 
         
         if not all(isinstance(d, (int, np.integer)) for d in (dinit, dend)) or not 0 <= dinit <= dend:
@@ -750,7 +894,9 @@ class CustomMiChroMTraining:
         """
 
         dmax = self._n_ic
-
+        state = np.asarray(state, dtype=float)
+        if state.shape != (self.size, 3) or not np.isfinite(state).all():
+            raise ValueError("state must contain one finite 3D position per bead.")
         self.P = 0.5*(1.0 + np.tanh(self.mu*(self.r_cut - distance.cdist(state,state, 'euclidean'))))
         self.P[self.P<self.cutoff] = 0.0
         self.Pold += self.P
@@ -758,7 +904,7 @@ class CustomMiChroMTraining:
         Pi = np.array([])
         for i in range(dmax):
              Pi = np.append(Pi, np.mean(np.diagonal(self.P, offset=(i+self.dinit))))
-        
+        self._ic_covariance.add(Pi, self.Nframes)
         PiPj = np.outer(Pi, Pi)
         self.PiPj_IC += PiPj
         self.Nframes += 1 
@@ -884,12 +1030,13 @@ class CustomMiChroMTraining:
         
         phi_exp = self.calc_phi_exp_IC()
         
-        phi_sim = self.calc_phi_sim_IC()
-        
-        g = -phi_sim + phi_exp   # *1/beta = 1     
-    
         PiPj_mean = self.get_PiPj_sim_IC()
-        invB = _covariance_pseudoinverse(PiPj_mean, phi_sim, require_full_rank=require_full_rank)
+        phi_sim, covariance = self._ic_covariance.statistics(
+            self.Nframes, self.calc_phi_sim_IC(), PiPj_mean)
+        g = -phi_sim + phi_exp   # *1/beta = 1
+        invB = _covariance_pseudoinverse(
+            PiPj_mean, phi_sim, require_full_rank=require_full_rank,
+            sample_count=self.Nframes, covariance=covariance)
 
         self.lambdas_new = np.dot(invB,g)
         if self.IClist is None:
@@ -923,6 +1070,7 @@ class CustomMiChroMTraining:
         self.Pold += self.P
         p_instant = self._type_pair_means(self.P)
         vec = p_instant[np.triu_indices(self.n_types)]
+        self._type_covariance.add(vec, self.Nframes)
         PiPj = np.outer(vec,vec)
         
         self.Pold_type += p_instant 
@@ -1034,7 +1182,12 @@ class CustomMiChroMTraining:
            
         phi_sim_linear = np.array(phi_sim_linear)
 
-        invB = _covariance_pseudoinverse(PiPj_mean, phi_sim_linear, require_full_rank=require_full_rank)
+        phi_sim_linear, covariance = self._type_covariance.statistics(
+            self.Nframes, phi_sim_linear, PiPj_mean)
+        g[ind] = phi_exp[ind] - phi_sim_linear
+        invB = _covariance_pseudoinverse(
+            PiPj_mean, phi_sim_linear, require_full_rank=require_full_rank,
+            sample_count=self.Nframes, covariance=covariance)
 
         if write_error:
             tolerance = np.sum(np.absolute(g))/np.sum(phi_exp)
