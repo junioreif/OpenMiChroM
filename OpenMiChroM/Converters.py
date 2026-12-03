@@ -268,7 +268,7 @@ def _temporary_path(destination: Path) -> Path:
 
 def _check_outputs(destinations: Iterable[Path], *, overwrite: bool) -> None:
     for destination in destinations:
-        if destination.exists() and not overwrite:
+        if os.path.lexists(destination) and not overwrite:
             raise FileExistsError(
                 f"Output already exists: {destination}. Pass overwrite=True to replace it."
             )
@@ -277,16 +277,42 @@ def _check_outputs(destinations: Iterable[Path], *, overwrite: bool) -> None:
 
 
 def _write_text_files(contents: Mapping[Path, str], *, overwrite: bool) -> None:
+    """Stage all contents, then publish each complete file atomically.
+
+    Publishing several paths is not a single filesystem transaction. If a
+    later publication fails, earlier outputs remain in place and the error
+    lists them. Never unlink published destinations to roll back: a concurrent
+    writer may already have replaced one. Without overwrite, linking the
+    staged file protects both existing paths and paths created during writing.
+    """
     destinations = list(contents)
     _check_outputs(destinations, overwrite=overwrite)
     temporary: dict[Path, Path] = {}
+    published: list[Path] = []
     try:
         for destination, text in contents.items():
             temporary[destination] = _temporary_path(destination)
             temporary[destination].write_text(text, encoding="utf-8", newline="\n")
+        # Catch collisions during staging before publishing any of the group.
+        # The exclusive link below also closes the check-to-publication race.
+        _check_outputs(destinations, overwrite=overwrite)
         for destination in destinations:
-            os.replace(temporary[destination], destination)
-            temporary.pop(destination, None)
+            if overwrite:
+                os.replace(temporary[destination], destination)
+                temporary.pop(destination)
+            else:
+                os.link(temporary[destination], destination)
+            published.append(destination)
+    except OSError as error:
+        if published:
+            completed = ", ".join(str(path) for path in published)
+            raise OSError(
+                error.errno,
+                f"Output publication failed; already published outputs were retained: "
+                f"{completed}. {error.strerror or error}",
+                error.filename,
+            ) from error
+        raise
     finally:
         for path in temporary.values():
             path.unlink(missing_ok=True)
