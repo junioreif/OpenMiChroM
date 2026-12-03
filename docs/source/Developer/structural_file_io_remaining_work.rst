@@ -13,9 +13,10 @@ local HDF5 file is not necessarily streamable from its public URL.
   Unsupported filters cannot be decoded by the streaming reader. See
   :doc:`structural_file_formats` and :doc:`public_structural_file_compatibility`.
 * Local structural conversions assemble the selected trajectory in memory.
-  Use frame and bead selections to limit the payload. The structural converter can materialize the input (including local HDF5)
-  before applying the selection; the memory guard is not a bound on total
-  process memory.
+  For HDF5 input, frame and bead selection is applied before reading coordinate
+  datasets, and the selected allocation is checked first. Text input is parsed
+  in memory after a conservative file-size preflight. The memory guard is an
+  allocation estimate, not a bound on total process memory.
 * PDB is a visualization format, not an archive for genomic annotations.
   Text SpaceWalk and HDF5 SpaceWalk are different formats; renaming the
   extension does not convert one into the other. Choose the eight-route

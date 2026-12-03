@@ -29,6 +29,7 @@ convergence or full regression coverage.
 
 The command is part of ``prep-2.0``; it is not available in older PyPI releases.
 Until 2.0 is published, use the branch URL above to test this candidate.
+Use a dedicated environment rather than installing into your system Python.
 
 Run the notebooks from this branch
 ----------------------------------
@@ -42,6 +43,12 @@ Open a terminal in the extracted folder containing ``environment.yml`` and run:
 
    conda env create --solver classic -f environment.yml
    conda activate openmichrom-tutorials
+
+This environment uses **Python 3.11** for supported, patched notebook and
+documentation dependencies. Package-only installation still supports Python
+3.10 or newer. If an older environment has the same name, create a new one with
+``conda env create --solver classic -n openmichrom-tutorials-2 -f environment.yml``
+and select that name when activating it and choosing the notebook kernel.
 
 The ZIP includes all notebooks and their sample inputs. If you want to pull
 updates or contribute using Git, clone the branch instead with
@@ -58,7 +65,19 @@ pip install is needed. To confirm which code is loaded:
 The printed path should point into your OpenMiChroM folder. In VS Code, open that
 folder, install the Python and Jupyter extensions if needed, open a notebook
 under ``Tutorials/``, and select the Conda environment above as its kernel.
-See :doc:`validation` for short CPU runs and the full test command. For the
+For your first run, open ``Tutorials/Chromosome_simulations/Tutorial_Single_Chromosome.ipynb``.
+Restart the kernel and add this as the first cell before **Run All**:
+
+.. code-block:: python
+
+   import os
+   os.environ["OPENMICHROM_TUTORIAL_MODE"] = "fast"
+   os.environ["OPENMICHROM_TUTORIAL_PLATFORM"] = "CPU"
+   os.environ["OPENMM_CPU_THREADS"] = "1"
+
+Several notebooks otherwise use production step counts. Follow the
+:doc:`tutorial guide </Tutorials/index>` for a suggested order and input
+requirements, and :doc:`validation` for the complete test command. For the
 papers to cite with your results, see :doc:`/Reference/citing`.
 
 Install a published release

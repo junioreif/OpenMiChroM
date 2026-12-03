@@ -4,13 +4,13 @@ OpenMiChroM
 |Citing OpenMiChroM| |PyPI| |conda-forge| |ReadTheDocs| |NDB| |Update| |Downloads| |GitHub-Stars|
 
 .. |Citing OpenMiChroM| image:: https://img.shields.io/badge/cite-OpenMiChroM-informational
-   :target: https://open-michrom.readthedocs.io/en/latest/Reference/citing.html
+   :target: https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/Reference/citing.rst
 .. |PyPI| image:: https://img.shields.io/pypi/v/OpenMiChroM.svg
    :target: https://pypi.org/project/OpenMiChroM/
 .. |conda-forge| image:: https://img.shields.io/conda/vn/conda-forge/OpenMiChroM.svg
    :target: https://anaconda.org/conda-forge/OpenMiChroM
 .. |ReadTheDocs| image:: https://readthedocs.org/projects/open-michrom/badge/?version=latest
-   :target: https://open-michrom.readthedocs.io/en/latest/
+   :target: https://open-michrom.readthedocs.io/
 .. |NDB| image:: https://img.shields.io/badge/NDB-Nucleome%20Data%20Bank-informational
    :target: https://ndb.rice.edu/
 .. |Update| image:: https://anaconda.org/conda-forge/openmichrom/badges/latest_release_date.svg
@@ -20,12 +20,17 @@ OpenMiChroM
 .. |GitHub-Stars| image:: https://img.shields.io/github/stars/junioreif/OpenMiChroM.svg?style=social
    :target: https://github.com/junioreif/OpenMiChroM
 
-`Documentation <https://open-michrom.readthedocs.io/>`__
-| `Install <https://open-michrom.readthedocs.io/en/latest/GettingStarted/install.html>`__
-| `Tutorials <https://open-michrom.readthedocs.io/en/latest/Tutorials/Tutorial_Single_Chromosome.html>`__
+`Candidate documentation <https://github.com/junioreif/OpenMiChroM/tree/prep-2.0/docs/source>`__
+| `Install <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/GettingStarted/install.rst>`__
+| `Tutorial guide <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/Tutorials/index.rst>`__
 | `Forum <https://groups.google.com/g/open-michrom>`__
 
 O OpenMiChroM também é mantido por falantes de português.
+
+This branch contains the **2.0 release candidate**. The public
+`Read the Docs site <https://open-michrom.readthedocs.io/>`__ describes the
+published version; use the candidate links above for this branch's features
+and installation instructions.
 
 Overview
 ========
@@ -36,7 +41,7 @@ Overview
    :align: center
    :height: 300px
 
-The chromatin dynamics simulations can be performed for different human cell lines, cell phases (interphase to metaphase), and various organisms from `DNAzoo <https://www.dnazoo.org/>`_. Chromatin subcompartment annotations are available at the `NDB (Nucleome Data Bank) <https://ndb.rice.edu/>`_. The OpenMiChroM package accepts the chromatin sequence of compartments and subcompartments as input to create and simulate a chromosome polymer model. Examples of running the simulations and generating *in silico* Hi-C maps can be found `here <https://open-michrom.readthedocs.io/en/latest/Tutorials/Tutorial_Single_Chromosome.html>`_.
+The chromatin dynamics simulations can be performed for different human cell lines, cell phases (interphase to metaphase), and various organisms from `DNAzoo <https://www.dnazoo.org/>`_. Chromatin subcompartment annotations are available at the `NDB (Nucleome Data Bank) <https://ndb.rice.edu/>`_. The OpenMiChroM package accepts the chromatin sequence of compartments and subcompartments as input to create and simulate a chromosome polymer model. Start with the `single-chromosome tutorial <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/Tutorials/Chromosome_simulations/Tutorial_Single_Chromosome.ipynb>`_ to simulate a chromosome and analyze its CNDB trajectory.
 
 .. image:: https://raw.githubusercontent.com/junioreif/OpenMiChroM/main/docs/source/images/A549_NDB.jpg
    :align: center
@@ -70,22 +75,6 @@ This command is included in the ``prep-2.0`` candidate. Installing
 it until the new version is published. To run the notebooks in VS Code, use
 the repository workflow under **Notebook installation and developer testing**
 below.
-
-Usage
-=====
-
-From the repository root, run a short chromosome 10 simulation with the bundled BED file:
-
-::
-
-      from OpenMiChroM.ChromDynamics import MiChroM
-      sim = MiChroM(name='chr10', temperature=1.0, timeStep=0.01)
-      sim.setup(platform="CPU")
-      sim.saveFolder('chr10_simulation')
-      sim.buildClassicMichrom(ChromSeq='Tutorials/Chromosome_simulations/inputs/ENCFF963ZUJ.bed', chromosome='chr10')
-
-      sim.createReporters(statistics=True, traj=True, trajFormat="cndb", interval=10)
-      sim.run(nsteps=20, interval=10)
 
 Annealing a mitotic chicken chromosome
 ======================================
@@ -129,9 +118,9 @@ creates the union of trajectory bonds once; ``updateDynamicLoopPotential`` then
 changes which bonds are active in the existing OpenMM Context. The seeded
 synthetic tutorials are offline workflow checks, not calibrated biological
 predictions. See the
-`structural-variants reference <https://open-michrom.readthedocs.io/en/latest/Reference/structural_variants.html>`__,
-`matrix tutorial <https://open-michrom.readthedocs.io/en/latest/Tutorials/Tutorial_Apply_Structural_Variants.html>`__,
-and `loop-formation tutorial <https://open-michrom.readthedocs.io/en/latest/Tutorials/Tutorial_Loop_Formation.html>`__.
+`structural-variants reference <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/Reference/structural_variants.rst>`__,
+`matrix tutorial <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/Tutorials/Structural_Variations/Tutorial_Apply_Structural_Variants.ipynb>`__,
+and `loop-formation tutorial <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/Tutorials/Structural_Variations/Tutorial_Loop_Formation.ipynb>`__.
 
 NDB trajectory converters
 =========================
@@ -151,8 +140,8 @@ Bintu et al. ``CSV -> NDB`` layout.  Use an explicit function or let
 The converter tutorial runs all eight routes with temporary deterministic
 fixtures and semantic checks.  ``.spw`` is the SpaceWalk text format; it is not
 the HDF5 ``.swb`` trajectory format produced by the SWB reporter.  See the
-`converter reference <https://open-michrom.readthedocs.io/en/latest/Reference/converters.html>`__
-and `executable tutorial <https://open-michrom.readthedocs.io/en/latest/Tutorials/Tutorial_NDB_Converters.html>`__.
+`converter reference <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/Reference/converters.rst>`__
+and `executable tutorial <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/Tutorials/Converters/Tutorial_NDB_Converters.ipynb>`__.
 
 Streaming remote CNDB files
 ===========================
@@ -209,8 +198,8 @@ or call ``tools.close()`` to release local files and remote readers promptly.
 Resources
 =========
 
-- `Reference Documentation <https://open-michrom.readthedocs.io/>`__: Examples, tutorials, and class details.
-- `Installation Guide <https://open-michrom.readthedocs.io/en/latest/GettingStarted/install.html>`__: Instructions for installing **OpenMiChroM**.
+- `Candidate Documentation <https://github.com/junioreif/OpenMiChroM/tree/prep-2.0/docs/source>`__: Examples, tutorials, and class details for this branch.
+- `Installation Guide <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/GettingStarted/install.rst>`__: Instructions for installing the candidate or a published release.
 - `GitHub repository <https://github.com/junioreif/OpenMiChroM/>`__: Download the **OpenMiChroM** source code.
 - `Issue tracker <https://github.com/junioreif/OpenMiChroM/issues>`__: Report issues/bugs or request features.
 
@@ -252,9 +241,24 @@ From a terminal in that folder, run:
 
 If you want to pull updates or contribute using Git, get the same files with
 ``git clone -b prep-2.0 --depth 1 https://github.com/junioreif/OpenMiChroM.git``.
-Conda installs OpenMM and Jupyter separately; it installs OpenMiChroM in editable mode.
-In VS Code, open the repository folder, choose a notebook under ``Tutorials/``,
-select the ``openmichrom-tutorials`` kernel, and use **Run All**. To run the
+The environment file installs Python, OpenMM, JupyterLab and the validation tools;
+OpenMiChroM is installed in editable mode.
+The tutorial/documentation environment uses Python 3.11 for patched dependencies;
+package-only installation remains compatible with Python 3.10+.
+In VS Code, open ``Tutorials/Chromosome_simulations/Tutorial_Single_Chromosome.ipynb``,
+select the ``openmichrom-tutorials`` kernel, and restart it. For a first short run,
+add this as the first cell before **Run All**:
+
+.. code-block:: python
+
+    import os
+    os.environ["OPENMICHROM_TUTORIAL_MODE"] = "fast"
+    os.environ["OPENMICHROM_TUTORIAL_PLATFORM"] = "CPU"
+    os.environ["OPENMM_CPU_THREADS"] = "1"
+
+Without fast mode, several notebooks use production simulation lengths.
+Follow the `tutorial guide <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/Tutorials/index.rst>`__
+for the learning order and input requirements. To run the
 full offline regression suite and every notebook with reduced CPU step counts:
 
 ::
@@ -270,6 +274,27 @@ simulations are not part of the default test. For details see the
 For the published package rather than this branch, use
 ``python -m pip install OpenMiChroM`` or
 ``conda install -c conda-forge openmichrom``.
+
+Example with the notebook inputs
+--------------------------------
+
+After obtaining the checkout above, run this from its root. It uses the bundled
+chromosome 10 BED annotation; a package-only pip install does not contain this file.
+The twenty steps below demonstrate setup and output, not equilibration.
+
+.. code-block:: python
+
+    from OpenMiChroM.ChromDynamics import MiChroM
+
+    sim = MiChroM(name="chr10", temperature=1.0, timeStep=0.01)
+    sim.setup(platform="CPU")
+    sim.saveFolder("chr10_simulation")
+    sim.buildClassicMichrom(
+        ChromSeq="Tutorials/Chromosome_simulations/inputs/ENCFF963ZUJ.bed",
+        chromosome="chr10",
+    )
+    sim.createReporters(statistics=True, traj=True, trajFormat="cndb", interval=10)
+    sim.run(nsteps=20, interval=10)
 
 How to cite
 ===========

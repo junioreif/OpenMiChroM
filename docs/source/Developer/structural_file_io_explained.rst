@@ -1048,9 +1048,10 @@ The current limitations are deliberate and should not be hidden:
 - Converters are local-file only.
 - Converters use an in-memory ``StructureTrajectory`` representation and are
   not general streaming large-file rewriters.
-- The converter memory guard estimates the selected payload after reading the
-  source into memory; it makes large conversions explicit but does not turn the
-  converter into a streaming converter.
+- For local HDF5, the converter checks the selected allocation and applies
+  frame/bead selection before reading coordinate datasets. Text input has a
+  conservative file-size check before in-memory parsing. These checks do not
+  make the converter a general streaming rewriter or cap total process memory.
 - PDB conversion is coarse-grained and approximate. It is intended for simple
   CA-like bead records and visualization workflows, not exact biological PDB
   semantics.

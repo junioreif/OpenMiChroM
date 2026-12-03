@@ -51,7 +51,9 @@ candidate. Pip's ``--upgrade`` can retain an already installed package when
 the branch archive reports the same version. Keep the package version,
 Sphinx release and Conda recipe version synchronized.
 
-The repository records the integration environment in ``environment.yml``.
+The repository records the Python 3.11 tutorial/documentation environment in
+``environment.yml``. This environment includes patched notebook dependencies;
+the smaller runtime package continues to support Python 3.10 and newer.
 From a fresh clone, create it and install OpenMiChroM in editable mode with:
 
 .. code-block:: bash
@@ -125,12 +127,31 @@ Numerical changes in the 2.0 candidate
   never replaced with zeros. The reduced MiChroM optimization notebook now
   explicitly skips unidentifiable updates instead of saving finite but
   enormous coefficients from two-frame covariance estimates.
-* Type and IC covariance inversion now excludes modes below a numerical
-  tolerance based on the underlying moment scale, avoiding inversion of
-  cancellation noise. The optional ``require_full_rank=True`` check rejects
+* Type, IC and full-training covariance use centered online accumulation for
+  newly sampled frames. Imported raw first/second moments use a conservative
+  tolerance that includes their sample-count-dependent accumulation error;
+  precision already lost in archived raw sums cannot be recovered. The
+  optional ``require_full_rank=True`` check rejects
   insufficient sampling or rank before updating parameters. The production
   tutorial enables it; informative covariance is necessary, not sufficient,
   for a converged fit. Refit coefficients affected by near-singular covariance.
+  Centered accumulation retains an additional covariance-sized matrix in
+  memory; allow for this when choosing the fitted parameter set.
+* Adam rejects empty sampling and non-finite weights, gradients, or updates
+  before advancing its iteration or storing optimizer moments.
+  Checkpoint files are staged before publication. If an interrupted write
+  leaves ``.checkpoint-in-progress``, loading or saving fails explicitly
+  instead of mixing optimizer generations. Restore a complete checkpoint or
+  start with a new storage directory; do not simply delete the marker and
+  continue from potentially mismatched files. This is not a durable,
+  multi-file filesystem transaction.
+* Nonbonded forces added with ``addAdditionalForce`` now receive the same
+  bonded exclusions and cutoff configuration as forces added before simulation
+  creation. Rerun simulations that used the previous late-addition behavior;
+  their forces and energies can differ.
+* GRO conversion uses the same topology/type parser with and without frame
+  selection. Text conversions protect existing destinations, including
+  dangling symbolic links and concurrent creation, unless overwrite is explicit.
 * The MiChroM optimization tutorial now fits the same normalized probability
   target it displays, rather than passing raw counts to the optimizer.
   Its missing-as-zero and upper-triangle row-maximum normalization convention
@@ -174,6 +195,7 @@ running a notebook:
    import os
    os.environ["OPENMICHROM_TUTORIAL_MODE"] = "fast"
    os.environ["OPENMICHROM_TUTORIAL_PLATFORM"] = "CPU"
+   os.environ["OPENMM_CPU_THREADS"] = "1"
 
 The :doc:`DT40 annealing tutorial </Tutorials/Tutorial_DT40_Annealing_50kb>`
 defaults to 2,600 steps on CPU. To compare longer trajectories from the same

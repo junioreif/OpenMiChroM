@@ -1,37 +1,29 @@
+OpenMiChroM
+===========
+
+Simulate chromosome dynamics, analyze structural ensembles, and work with
+local or remotely indexed CNDB trajectories using Python and OpenMM.
+This documentation accompanies the **2.0 release candidate**; examples and
+API descriptions refer to this checkout, not the older published package.
+
+Start with the :doc:`introduction <GettingStarted/intro>`,
+:doc:`install and check the package <GettingStarted/install>`, then follow
+the :doc:`tutorial guide <Tutorials/index>`. It separates short functional
+checks from production simulations and shows which inputs each workflow needs.
+Use :doc:`How to cite <Reference/citing>` when reporting your methods and results.
+
 .. toctree::
    :maxdepth: 2
    :caption: Getting Started
 
-   GettingStarted/install
    GettingStarted/intro
-   GettingStarted/validation
-   
-.. toctree::
-   :maxdepth: 2
-   :caption: Open-MiChroM Modules
-
-   OpenMiChroM
+   GettingStarted/install
 
 .. toctree::
    :maxdepth: 2
    :caption: Tutorials
 
-   Tutorials/Tutorial_MiChroM_Simulation
-   Tutorials/Tutorial_Single_Chromosome
-   Tutorials/Tutorial_Multiple_Chromosomes
-   Tutorials/Tutorial_MiChroM_Optimization
-   Tutorials/Tutorial_Full_Inversion_Optimization
-   Tutorials/Tutorial_DT40_Annealing_50kb
-   Tutorials/Tutorial_Pulling
-   Tutorials/Tutorial_Active_Polymer
-   Tutorials/Tutorial_NDB_Converters
-   Tutorials/Tutorial_Apply_Structural_Variants
-   Tutorials/Tutorial_Loop_Formation
-   Tutorials/stream_remote_cndb
-   Tutorials/stream_remote_cndb_explained
-   Tutorials/write_indexed_cndb
-   Tutorials/structural_file_detection
-   Tutorials/structural_file_conversion
+   Tutorials/index
 
 
 .. toctree::
@@ -40,6 +32,7 @@
 
    Reference/citing
    Reference/references
+   OpenMiChroM
    Reference/converters
    Reference/structural_variants
    Reference/cndb_stream
@@ -47,8 +40,9 @@
 
 .. toctree::
    :maxdepth: 1
-   :caption: Structural file I/O
+   :caption: Developer Guides
 
+   GettingStarted/validation
    Developer/structural_file_io_explained
    Developer/structural_file_formats
    Developer/structural_file_io_design

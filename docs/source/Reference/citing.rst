@@ -11,6 +11,9 @@ commit from ``git rev-parse HEAD``.
 
 Add references for the methods and data you actually used:
 
+- **Simulation engine:** when running simulations with OpenMM 8, also cite
+  Eastman et al. :cite:p:`eastman_openmm_2024` and report the OpenMM version
+  and CPU/GPU platform.
 - **MiChroM energy function:** Di Pierro et al. introduced the transferable
   model of interphase chromosome architecture :cite:p:`di_pierro_transferable_2016`.
 - **Parameter optimization:** cite Oliveira Junior et al. for training
@@ -31,9 +34,10 @@ Add references for the methods and data you actually used:
   :doc:`pulling tutorial </Tutorials/Tutorial_Pulling>`, cite Ruben et al.
   :cite:p:`ruben_pulling_2023`.
 
+You do not need to cite every application paper for unrelated workflows.
+The 2.0 candidate continues to use the published software citation above;
+the package version and commit identify the implementation used.
+
 See the :doc:`full references <references>` or
 :download:`download the BibTeX file <OpenMiChroM.bib>`.
 
-    
-
-  
