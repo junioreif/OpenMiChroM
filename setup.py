@@ -41,6 +41,7 @@ setup(
     entry_points={
         "console_scripts": [
             "openmichrom-convert=OpenMiChroM.Converters:main",
+            "openmichrom-test=OpenMiChroM.test:main",
         ],
     },
     zip_safe=False,

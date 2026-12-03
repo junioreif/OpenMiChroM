@@ -247,7 +247,8 @@ def _dataset_index_entry(dataset: h5py.Dataset, frame_id: str) -> dict[str, Any]
         "path": dataset.name,
         "frame_id": frame_id,
         "shape": shape,
-        "dtype": dtype.name,
+        # ``name`` discards endianness; direct byte reads need the file dtype.
+        "dtype": dtype.str,
         "layout": layout,
         "compression": compression,
         "filters": filters,

@@ -2,6 +2,9 @@
 
 import json
 from pathlib import Path
+import os
+import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -27,6 +30,31 @@ def test_all_canonical_notebooks_are_documented_and_executed():
     assert set(documented) == set(executed) == paths
     assert len(documented) == len(set(documented))
     assert len(executed) == len(set(executed))
+
+
+def test_notebook_converter_and_kernel_use_the_validation_interpreter(tmp_path, monkeypatch):
+    notebook = tmp_path / "simple.ipynb"
+    notebook.write_text(json.dumps({"nbformat": 4, "cells": []}))
+    monkeypatch.setattr(execute_notebooks, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(execute_notebooks, "RUNS", [
+        execute_notebooks.NotebookRun(notebook, tmp_path, copy_workdir=False),
+    ])
+    monkeypatch.setattr(sys, "argv", ["execute_notebooks.py"])
+    calls = []
+
+    def inspect_launch(command, *, cwd, env, **kwargs):
+        calls.append(command)
+        # Dispatching via `python -m jupyter nbconvert` can find a different
+        # environment's executable on PATH, even when the kernel is correct.
+        assert command[:3] == [sys.executable, "-m", "nbconvert"]
+        kernel = Path(env["JUPYTER_PATH"].split(os.pathsep)[0]) / "kernels/openmichrom-validation/kernel.json"
+        assert json.loads(kernel.read_text())["argv"][0] == sys.executable
+        assert env["PYTHONPATH"].split(os.pathsep)[0] == str(tmp_path)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(execute_notebooks.subprocess, "run", inspect_launch)
+    assert execute_notebooks.main() == 0
+    assert len(calls) == 1
 
 
 def test_bundled_inputs_match_tutorial_generation():

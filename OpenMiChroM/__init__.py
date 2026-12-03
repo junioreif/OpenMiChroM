@@ -1,4 +1,4 @@
-__version__ = '2.0.0'
+__version__ = '2.0.0rc2'
 
 from importlib import import_module
 

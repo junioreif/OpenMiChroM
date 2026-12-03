@@ -80,6 +80,7 @@ class IndexedCNDB:
     ) -> None:
         self.timeout = timeout
         self._embedded_provider = _embedded_provider
+        self._legacy_metadata_bytes_read = 0
         self.closed = False
 
         has_local_h5 = h5_path is not None
@@ -235,11 +236,11 @@ class IndexedCNDB:
 
     @property
     def metadata_bytes_read(self) -> int:
-        """HDF5 metadata bytes read by the embedded-index backend."""
+        """HDF5 metadata bytes, including legacy sidecar dtype recovery."""
 
         if self._embedded_provider is None:
-            return 0
-        return int(getattr(self._embedded_provider, "metadata_bytes_read", 0))
+            return self._legacy_metadata_bytes_read
+        return int(getattr(self._embedded_provider, "metadata_bytes_read", 0)) + self._legacy_metadata_bytes_read
 
     @property
     def bytes_read(self) -> int:
@@ -299,9 +300,9 @@ class IndexedCNDB:
         shape = tuple(int(dim) for dim in frame_info["shape"])
         start_row, stop_row = self._normalize_rows(start, stop, n_rows=shape[0])
         rows = stop_row - start_row
-        dtype = np.dtype(frame_info["dtype"])
         if frame_info.get("direct_read_supported") is not True:
             return self._read_noncontiguous_layout(frame_info, start_row, stop_row)
+        dtype = self._coordinate_dtype(frame_info)
 
         row_size = int(shape[1] * dtype.itemsize)
         byte_start = int(frame_info["data_offset"]) + start_row * row_size
@@ -310,6 +311,48 @@ class IndexedCNDB:
         raw = self._byte_reader.read_range(byte_start, byte_stop)
         coords = np.frombuffer(raw, dtype=dtype).reshape((rows, shape[1]))
         return coords.copy()
+
+    def _coordinate_dtype(self, frame_info: dict[str, Any]) -> np.dtype:
+        """Resolve legacy sidecars without guessing the file's byte order.
+
+        Older JSON indexes stored names such as ``float32``, which erase byte
+        order. Local HDF5 headers can repair this metadata without reading any
+        coordinates. Remote recovery uses bounded HDF5 metadata range reads.
+        Embedded-index caches contain only offsets and resolve dtype from the
+        HDF5 header, so they are unaffected by this legacy-sidecar limitation.
+        """
+        encoded = frame_info["dtype"]
+        dtype = np.dtype(encoded)
+        if dtype.itemsize == 1 or (isinstance(encoded, str) and encoded[:1] in ("<", ">")):
+            return dtype
+        path = frame_info.get("path")
+        if not path:
+            raise CNDBIndexError("Legacy coordinate index lacks the HDF5 dataset path; rebuild the index.")
+        if isinstance(self._byte_reader, LocalByteReader):
+            with h5py.File(self._byte_reader.path, "r") as handle:
+                actual = np.dtype(handle[path].dtype)
+        else:
+            from .embedded import LimitedMetadataRangeFile, load_pyfive_file_class
+
+            remote = LimitedMetadataRangeFile(self.h5_source, timeout=self.timeout)
+            try:
+                # Suppress automatic index-payload loading. Only the requested
+                # dataset's HDF5 headers are needed; no coordinate array is read.
+                handle = load_pyfive_file_class()(remote, index={"__dtype_probe__": {}})
+                actual = np.dtype(handle.get_lazy_view(path).dtype)
+            except Exception as exc:
+                raise CNDBIndexError(
+                    "The remote JSON coordinate index does not specify byte order, "
+                    "and bounded HDF5 header recovery failed. Rebuild the sidecar "
+                    "with build_index(), or use from_embedded_index() for an indexed file."
+                ) from exc
+            finally:
+                self._legacy_metadata_bytes_read += remote.bytes_read
+                remote.close()
+        if (actual.kind, actual.itemsize) != (dtype.kind, dtype.itemsize):
+            raise CNDBIndexError("Coordinate index dtype disagrees with the HDF5 dataset; rebuild the index.")
+        frame_info["dtype"] = actual.str
+        return actual
 
     def get_frame(self, frame: int | str) -> np.ndarray:
         """Read a full frame of coordinates."""

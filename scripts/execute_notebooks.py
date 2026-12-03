@@ -178,7 +178,6 @@ def main() -> int:
                 [
                     sys.executable,
                     "-m",
-                    "jupyter",
                     "nbconvert",
                     "--to",
                     "notebook",

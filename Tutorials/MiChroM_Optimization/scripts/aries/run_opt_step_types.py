@@ -5,14 +5,25 @@ import pandas as pd
 import h5py
 import sys
 import os
+from pathlib import Path
 
 # Parameters from the submission scritps
 iteration    = sys.argv[1]
 lambdaFolder = sys.argv[2]
 seq          = sys.argv[3]
-dense        = sys.argv[4]
+probability_path = Path(sys.argv[4])
 replicas     = sys.argv[5:]
 # lambdaFile_types  = "input/lambda_types"
+
+# Use the notebook's saved target unchanged; raw counts are not probabilities.
+if probability_path.suffix.lower() != ".npy":
+    raise ValueError("Use the notebook's iteration_0/contact_probability.npy target, not raw dense counts.")
+target = np.load(probability_path, allow_pickle=False)
+if (target.ndim != 2 or target.shape[0] != target.shape[1] or not target.size
+        or target.dtype.kind not in "fiu" or not np.isfinite(target).all()
+        or (target < 0).any() or (target > 1).any()
+        or not np.allclose(target, target.T, rtol=1e-7, atol=1e-10)):
+    raise ValueError("The probability target must be a finite symmetric square matrix in [0, 1].")
 
 lambda_old_file = lambdaFolder + "/lambda_" + str(iteration)
 lambdaFile_types = lambda_old_file
@@ -33,6 +44,8 @@ opt2 = CustomMiChroMTraining(ChromSeq=seq, TypesTable=lambdaFile_types,
                             #  IClist=lambda_old_file, 
                             #  dinit=dinit, dend=dend
                              )
+if target.shape != (opt2.size, opt2.size):
+    raise ValueError("The probability target and sequence must have the same bead count; use FULL_CHROMOSOME=True for the bundled full sequence.")
 
 for replica in replicas:
 
@@ -56,9 +69,11 @@ for replica in replicas:
     #     opt2.PiPj_IC += hf['PiPj_IC'][:]
 
 # For types    
-lambdas = opt2.get_lambdas_types(exp_map=dense, damp=damp, write_error=True)
+lambdas = opt2.get_lambdas_types(exp_map=probability_path, damp=damp, write_error=True,
+                               require_full_rank=True)
 # For IC
-# lambdas = opt2.get_lambdas_IC(exp_map=dense, damp=damp, write_error=True)
+# lambdas = opt2.get_lambdas_IC(exp_map=probability_path, damp=damp, write_error=True,
+#                               require_full_rank=True)
 
 # Save the new lambda file
 # For Types

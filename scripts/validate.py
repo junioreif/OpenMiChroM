@@ -34,9 +34,14 @@ def package_smoke(temporary: Path) -> None:
     wheels = sorted(dist.glob("*.whl"))
     if len(wheels) != 1:
         raise SystemExit(f"FAILED: expected one wheel in {dist}, found {len(wheels)}")
+    wheel_bytes = wheels[0].stat().st_size
+    if wheel_bytes > 1024 * 1024:
+        raise SystemExit(f"FAILED: package wheel is {wheel_bytes:,} bytes; the lightweight wheel limit is 1 MiB")
+    print(f"Wheel size: {wheel_bytes:,} bytes (runtime dependencies are separate)", flush=True)
     with zipfile.ZipFile(wheels[0]) as wheel:
         members = set(wheel.namelist())
     required_members = {
+        "OpenMiChroM/test.py",
         "OpenMiChroM/share/MiChroM.ff",
         "OpenMiChroM/_cndb_stream/py.typed",
         "OpenMiChroM/_cndb_stream/embedded_writer.py",
@@ -106,6 +111,56 @@ with CndbTools.open("classic.cndb") as classic, CndbTools.open("indexed.cndb") a
     run_stage(
         "installed-wheel classic and indexed CNDB round trip",
         [sys.executable, "-c", round_trip, str(example)], cwd=temporary, env=smoke_env,
+    )
+    science_smoke = """
+import h5py
+import numpy as np
+from OpenMiChroM import CndbTools, FullTraining
+from OpenMiChroM.ChromDynamics import MiChroM
+from OpenMiChroM.Integrators import ActiveBrownianIntegrator
+from OpenMiChroM.Optimization import CustomMiChroMTraining
+from pathlib import Path
+
+np.save("target.npy", np.ones((4, 4)))
+trainer = FullTraining("target.npy")
+trainer.probCalc(np.arange(12, dtype=float).reshape(4, 3))
+assert trainer.NFrames == 1
+Path("sequence.txt").write_text("1 A1\\n2 A1\\n3 A1\\n")
+Path("types.csv").write_text("A1\\n-0.2\\n")
+types = CustomMiChroMTraining("sequence.txt", "types.csv")
+for spacing in (0.7, 1.2):
+    types.prob_calculation_types([[0, 0, 0], [spacing, 0, 0], [2 * spacing, 0, 0]])
+np.save("fixed-point.npy", types.get_HiC_sim())
+update = types.get_lambdas_types("fixed-point.npy", write_error=False, require_full_rank=True)
+np.testing.assert_allclose(update, [[-0.2]], atol=1e-12)
+sim = MiChroM(verbose=False)
+sim.setup(platform="CPU", integrator=ActiveBrownianIntegrator())
+sim.loadStructure([[0, 0, 0], [1, 0, 0], [2, 0, 0]])
+sim.addCorrelatedNoise([1, 1, 1])
+assert sim.forceDict["ActiveForce"].getNumParticles() == 3
+expected = np.arange(6, dtype=">f4").reshape(2, 3)
+with h5py.File("endian.cndb", "w") as handle:
+    replica = handle.create_group("replica")
+    replica.create_dataset("types", data=[0, 1])
+    replica.create_group("spatial_position").create_dataset("t_1", data=expected)
+with CndbTools.open("endian.cndb") as reader:
+    np.testing.assert_array_equal(reader.xyz(frames=[1])[0], expected)
+"""
+    run_stage(
+        "installed-wheel training, active force and byte-order checks",
+        [sys.executable, "-c", science_smoke], cwd=temporary, env=smoke_env,
+    )
+    selftest_cli = install / "bin" / "openmichrom-test"
+    if not selftest_cli.is_file():
+        raise SystemExit(f"FAILED: installed wheel is missing integrated-test CLI: {selftest_cli}")
+    run_stage(
+        "installed-wheel integrated checks (all groups)",
+        [sys.executable, "-m", "OpenMiChroM.test"], cwd=temporary, env=smoke_env,
+    )
+    run_stage(
+        "installed-wheel test selection CLI",
+        [sys.executable, str(selftest_cli), "--only", "cndb", "--only", "converters"],
+        cwd=temporary, env=smoke_env,
     )
 
 

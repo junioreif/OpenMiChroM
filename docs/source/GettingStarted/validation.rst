@@ -1,6 +1,55 @@
-====================
-Developer validation
-====================
+========================
+Testing an installation
+========================
+
+Quick checks included in the package
+------------------------------------
+
+After installing the 2.0 candidate as described in :doc:`install`, run from
+any directory:
+
+.. code-block:: bash
+
+   python -m OpenMiChroM.test
+
+The equivalent console command is ``openmichrom-test``. These checks ship in
+the installed package and need only its runtime dependencies: no repository,
+pytest, Jupyter, tutorial inputs, or external downloads. They generate tiny
+temporary fixtures and use a loopback HTTP server for range-streaming checks.
+The default runs all groups on the CPU with one thread and reports whether
+each passed. A failed check makes the command exit with a nonzero status.
+
+The groups are ``simulation``, ``training``, ``cndb``, ``converters``,
+``stream``, ``variants``, and ``loops``. To inspect or select them:
+
+.. code-block:: bash
+
+   python -m OpenMiChroM.test --list
+   python -m OpenMiChroM.test --only converters --only stream
+
+Use ``--verbose`` for diagnostic output, ``--threads 2`` to change the CPU
+thread count, or ``--platform`` to request ``CPU``, ``Reference``, ``CUDA``,
+or ``OpenCL``. For example:
+
+.. code-block:: bash
+
+   python -m OpenMiChroM.test --only simulation --platform CUDA --verbose
+
+GPU checks require the corresponding OpenMM backend and a compatible device.
+They fail if the requested backend is unavailable rather than silently using
+the CPU. These built-in checks are small installation smoke tests. They do
+not execute the full regression suite or notebooks, and they do not establish
+simulation convergence or production-quality fitted parameters. The command
+is available in ``prep-2.0`` and will enter the published package with 2.0;
+older PyPI releases do not contain it.
+
+Developer validation from the repository
+----------------------------------------
+
+Increment the candidate version when publishing an updated installable
+candidate. Pip's ``--upgrade`` can retain an already installed package when
+the branch archive reports the same version. Keep the package version,
+Sphinx release and Conda recipe version synchronized.
 
 The repository records the integration environment in ``environment.yml``.
 From a fresh clone, create it and install OpenMiChroM in editable mode with:
@@ -22,6 +71,12 @@ and synchronization, the full offline pytest suite, and all fifteen canonical
 notebooks in reduced CPU mode. The structural-
 variant and loop-extrusion notebooks use small deterministic synthetic fixtures;
 they do not download the biological datasets that motivated the workflows.
+The MiChroM optimization notebook uses two frames in reduced mode, which
+cannot identify its parameter covariance. It checks sampling and contact-map
+analysis but explicitly skips parameter updates and the IC curve fit, writing
+no new parameter files. Separate regression tests validate inversion against
+controlled, well-conditioned examples. Reduced execution is not evidence of
+fit convergence or production-quality parameters.
 
 Keeping the clone small
 -----------------------
@@ -52,6 +107,45 @@ Numerical changes in the 2.0 candidate
   earlier run used one of the affected coefficients.
 * Radial density profiles now use exact shell volumes. For comparison with
   older profiles pass ``normalization="legacy"``: :doc:`/Reference/cndb_stream`.
+* Type-to-type training excludes self contacts from both the experimental
+  and simulated averages, including their normalization and covariance.
+  Previously only the experimental diagonal was removed, creating a nonzero
+  update even when the target matched the simulated contacts. Refit type
+  coefficients produced by the earlier implementation.
+* Active-polymer setup supports NumPy 2 and raises an error for invalid
+  activity instead of continuing without the requested force. The tutorial
+  verifies that the active force exists and has the intended particles.
+  Activity keeps force group 0 regardless of insertion order; the integrator's
+  auxiliary noise variable starts at zero rather than a thermal velocity.
+  Runs affected by missing activity or incorrect group assignment must be repeated.
+* ``FullTraining`` now loads its target map and initializes the frame
+  accumulators. Its initial coefficient table is both returned and saved;
+  updates and correlations require at least one sampled frame.
+* Parameter updates and curve fitting reject non-finite values; they are
+  never replaced with zeros. The reduced MiChroM optimization notebook now
+  explicitly skips unidentifiable updates instead of saving finite but
+  enormous coefficients from two-frame covariance estimates.
+* Type and IC covariance inversion now excludes modes below a numerical
+  tolerance based on the underlying moment scale, avoiding inversion of
+  cancellation noise. The optional ``require_full_rank=True`` check rejects
+  insufficient sampling or rank before updating parameters. The production
+  tutorial enables it; informative covariance is necessary, not sufficient,
+  for a converged fit. Refit coefficients affected by near-singular covariance.
+* The MiChroM optimization tutorial now fits the same normalized probability
+  target it displays, rather than passing raw counts to the optimizer.
+  Its missing-as-zero and upper-triangle row-maximum normalization convention
+  is explicit. Refit coefficients from earlier versions of this tutorial;
+  its raw contact-count input has not changed.
+  The full-inversion tutorial also displays its actual Adam training target,
+  using the existing first-neighbor normalization rather than a separate
+  row-maximum normalization only for plotting.
+* The companion MiChroM fitting scripts accept the notebook's saved
+  probability target, validate its dimensions, and apply each update once.
+  Their sequence/table, replica-file, and launcher arguments are covered by
+  small local regression fixtures; these checks do not submit cluster jobs.
+* Single-type parameter tables retain their column label. Force construction,
+  custom training and Adam updates now share a reader that does not mistake
+  characters in a label such as ``A1`` for a delimiter.
 
 Complete validation
 -------------------

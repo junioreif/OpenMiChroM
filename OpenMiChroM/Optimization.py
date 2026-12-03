@@ -27,6 +27,7 @@ from sklearn.preprocessing import normalize
 import os
 import pandas as pd
 import warnings
+from ._parameter_tables import read_parameter_table
 
 
 def _finite_hic_matrix(matrix):
@@ -74,6 +75,41 @@ def _balance_contact_matrix(matrix, tol=1e-5, max_iter=100):
         if np.all(np.abs(rows - 1) < tol) and np.all(np.abs(cols - 1) < tol):
             break
     return a
+
+
+def _covariance_pseudoinverse(second_moment, mean, require_full_rank=False):
+    """Invert resolved covariance modes, accounting for moment subtraction.
+
+    The absolute eigenvalue tolerance is ``n * eps * moment_scale``. Using
+    only a tolerance relative to the much smaller covariance can otherwise
+    invert roundoff introduced by ``<PP> - <P><P>``. This is a numerical
+    resolution criterion, not a statistical convergence test.
+    """
+    mean = np.asarray(mean, dtype=float)
+    second_moment = np.asarray(second_moment, dtype=float)
+    if (mean.ndim != 1 or not mean.size or second_moment.shape != (mean.size, mean.size)
+            or not np.isfinite(mean).all() or not np.isfinite(second_moment).all()):
+        raise ValueError("Covariance requires finite mean and second moments with matching, nonempty dimensions.")
+    mean_outer = np.outer(mean, mean)
+    if not np.isfinite(mean_outer).all():
+        raise ValueError("Covariance mean products must be finite.")
+    scale = max(sc.linalg.norm(second_moment, 2), sc.linalg.norm(mean_outer, 2))
+    tolerance = mean.size * np.finfo(float).eps * scale
+    if np.max(np.abs(second_moment - second_moment.T)) > tolerance:
+        raise ValueError("Covariance second moments must be symmetric.")
+    covariance = (second_moment + second_moment.T) * 0.5 - mean_outer
+    eigenvalues, eigenvectors = sc.linalg.eigh(covariance)
+    if eigenvalues[0] < -tolerance:
+        raise ValueError("Covariance is not positive semidefinite beyond numerical roundoff; "
+                         "check that mean and second moments use the same samples and normalization.")
+    resolved = eigenvalues > tolerance
+    rank = int(np.count_nonzero(resolved))
+    if require_full_rank and rank < mean.size:
+        raise ValueError(f"Insufficient sampling: covariance rank {rank}/{mean.size} "
+                         f"at numerical tolerance {tolerance:.3g}. Collect more independent, "
+                         "informative frames or reduce the fitted parameter set before updating coefficients.")
+    vectors = eigenvectors[:, resolved]
+    return (vectors / eigenvalues[resolved]) @ vectors.T
 
 
 class AdamTraining:
@@ -384,7 +420,7 @@ class AdamTraining:
 
         grad = self._getGrad()
 
-        self.lambdas = pd.read_csv(Lambdas, sep=None, engine='python')
+        self.lambdas = read_parameter_table(Lambdas)
         newlamb_values = self._update(self.lambdas.values, grad)
 
 
@@ -437,41 +473,74 @@ class FullTraining:
         self.mi = mu
         self.rc = rc
         self.cutoff = cutoff
-        
+        self._selection = (reduce, pair_h, c_h, pair_l, c_l)
         self.getHiCexp(expHiC, centerRemove=False, centrange=[0,0])
+
+    knight_ruiz_balance = AdamTraining.knight_ruiz_balance
+
+    def getHiCexp(self, HiC, centerRemove=False, centrange=(0, 0), norm=True,
+                  cutoff_low=None, cutoff_high=1.0, KR=False, neighbors=0):
+        """Load a target map, select fitted pairs and reset frame statistics.
+
+        Accepts dense text or NumPy files. As with AdamTraining, ``norm=True``
+        converts counts to contact probabilities; already normalized maps may
+        be loaded with ``norm=False``. Reloading a target starts a new sample.
+        """
+        matrix = np.load(HiC) if os.path.splitext(HiC)[1] == '.npy' else np.loadtxt(HiC)
+        matrix = _finite_hic_matrix(matrix)
+        if KR:
+            matrix = self.knight_ruiz_balance(matrix)
+        self.expHiC = _contact_probabilities(matrix) if norm else matrix.copy()
+        if centerRemove:
+            self.expHiC[centrange[0]:centrange[1], :] = 0
+            self.expHiC[:, centrange[0]:centrange[1]] = 0
+        low = self.cutoff if cutoff_low is None else cutoff_low
+        self.expHiC[self.expHiC < low] = 0
+        if cutoff_high < 1:
+            self.expHiC[self.expHiC > cutoff_high] = 0
+        if not isinstance(neighbors, (int, np.integer)) or neighbors < 0:
+            raise ValueError("neighbors must be a nonnegative integer.")
+        separation = np.abs(np.subtract.outer(np.arange(len(matrix)), np.arange(len(matrix))))
+        self.expHiC[separation <= neighbors] = 0
         self.hic_sparse = sc.sparse.csr_matrix(np.triu(self.expHiC, k=2))
-        if (reduce):
+        reduce, pair_h, c_h, pair_l, c_l = self._selection
+        if reduce:
             self.appCutoff(pair_h, c_h, pair_l, c_l)
-       
-
         self.ind = self.get_indices(self.hic_sparse)
-
-        self.size = len(self.ind)     
+        if not self.ind:
+            raise ValueError("No contacts remain for FullTraining after pair selection.")
+        self.size = len(self.ind)
         self.Pi = np.zeros(self.size)
         self.Prob_dist = np.zeros(self.hic_sparse.shape)
         self.PiPj = np.zeros((self.size,self.size))
         self.NFrames = 0
 
     def createInitialLambda(self, sequenceFile, outputPath=".", initialGuess=0.0, baseLine=-0.2):
+        """Save ``lambda_0`` and return the symmetric initial interaction table."""
         lambdas = np.zeros(self.hic_sparse.shape) + baseLine
         for i in self.ind:
             lambdas[i] = initialGuess
-        lambdas = np.triu(lambdas) + np.triu(lambdas).T
+        lambdas = np.triu(lambdas) + np.triu(lambdas, k=1).T
+        self.saveLambdas(sequenceFile, lambdas, outputPath, "lambda_0")
+        return lambdas
         
     def saveLambdas(self, sequenceFile, data, outputPath, name):
-        seq = np.loadtxt(sequenceFile, dtype=str)[:,1]
+        seq = np.loadtxt(sequenceFile, dtype=str, ndmin=2)[:,1]
+        if np.shape(data) != (len(seq), len(seq)):
+            raise ValueError("Lambda table dimensions must match the chromosome sequence.")
+        os.makedirs(outputPath, exist_ok=True)
 
         lamb = pd.DataFrame(data,columns=seq)
         lamb.to_csv(os.path.join(outputPath, name), index=False)
         print("{} file save in {}".format(name, outputPath))
-
-        #self.saveLambdas(sequenceFile=sequenceFile, data=lambdas, outputPath=outputPath, name="lambda_0")
 
     def appCutoff(self, pair_h, c_h, pair_l, c_l):
         R"""
         Applies the cutoff for low- and high-resolution values.
         """
         N = self.hic_sparse.shape[0]
+        if any(not isinstance(step, (int, np.integer)) or step <= 0 for step in (pair_h, pair_l)):
+            raise ValueError("pair_h and pair_l must be positive integers.")
         print('Non-zero interactions before the cutoff: ', self.hic_sparse.nnz)
 
         hic_full = self.hic_sparse.todense()
@@ -514,7 +583,9 @@ class FullTraining:
         R"""
         Calculates the contact probability matrix and the cross term of the Hessian.
         """
-
+        state = np.asarray(state, dtype=float)
+        if state.shape != (self.expHiC.shape[0], 3) or not np.isfinite(state).all():
+            raise ValueError("state must contain one finite 3D position per bead in the target map.")
         Prob = 0.5*(1.0 + np.tanh(self.mi*(self.rc - distance.cdist(state,state, 'euclidean'))))
     
         Pi = []
@@ -535,8 +606,10 @@ class FullTraining:
         R"""
         Calculates the Pearson's Correlation between the experimental Hi-C used as a reference for the training and the *in silico* Hi-C obtained from the optimization step.
         """
-        r1 = sc.sparse.csr_matrix((self.Pi/self.NFrames,(self.rows,self.cols)), shape=(self.expHiC.shape[0],self.expHiC.shape[0])).todense()
-        r2 = self.hic_sparse.todense()
+        if not self.NFrames:
+            raise ValueError("Accumulate at least one frame before computing the correlation.")
+        r1 = sc.sparse.csr_matrix((self.Pi/self.NFrames,(self.rows,self.cols)), shape=self.expHiC.shape).toarray()
+        r2 = self.hic_sparse.toarray()
 
         r1[np.isinf(r1)]= 0.0
         r1[np.isnan(r1)]= 0.0
@@ -549,16 +622,7 @@ class FullTraining:
         np.fill_diagonal(r2,0.0)
 
 
-        SEED = 100
-        random.seed(SEED)
-        print(len(list(r1[np.triu_indices(np.shape(r1)[0])])))
-        print("\n")
-        print(int(0.01*np.shape(r1)[0]*np.shape(r1)[0]))                              
-        
-        a1 = np.asarray(random.sample(list(r1[np.triu_indices(np.shape(r1)[0])]),int(0.01*np.shape(r1)[0]*np.shape(r1)[0])))
         a1 = r1[np.triu_indices(np.shape(r1)[0])]
-        random.seed(SEED)
-        a2 = np.asarray(random.sample(list(r2[np.triu_indices(np.shape(r2)[0])]),int(0.01*np.shape(r2)[0]*np.shape(r2)[0])))
         a2 = r2[np.triu_indices(np.shape(r1)[0])]
 
 
@@ -570,6 +634,8 @@ class FullTraining:
         R"""
         Calculates the Lagrange multipliers of each selected interaction and returns the matrix containing the energy values for the optimization step.
         """
+        if not self.NFrames:
+            raise ValueError("Accumulate at least one frame before updating coefficients.")
         self.phi_exp = self.values
         self.phi_sim = self.Pi/self.NFrames
         gij = self.phi_exp - self.phi_sim
@@ -630,7 +696,7 @@ class CustomMiChroMTraining:
         self.r_cut = rc 
         self.mu  = mu
         
-        tab = pd.read_csv(TypesTable, sep=None, engine='python')
+        tab = read_parameter_table(TypesTable)
         self.header_types = list(tab.columns.values) 
         self.diff_types = set(self.ChromSeq)
 
@@ -787,7 +853,7 @@ class CustomMiChroMTraining:
              phi[i] =  np.mean(np.diagonal(self.expHiC, offset=(i+self.dinit)))
         return phi
     
-    def get_lambdas_IC(self, exp_map='file.dense', damp=3*10**-7, write_error=True):
+    def get_lambdas_IC(self, exp_map='file.dense', damp=3*10**-7, write_error=True, *, require_full_rank=False):
         R"""
         Calculate Lagrange multipliers for an Ideal Chromosome optimization.
 
@@ -798,12 +864,20 @@ class CustomMiChroMTraining:
                 The learning parameter for the new lambda. (Default value = :math:`3*10**-7`).
             write_error (boolean):
                 Flag to write the tolerance and Pearson's correlation values. (Default value: :code:`True`). 
+            require_full_rank (bool, keyword-only):
+                If True, reject numerically rank-deficient covariance before
+                updating coefficients or writing diagnostics. Collect more
+                independent frames when this check fails. The default False
+                retains pseudoinverse updates in resolved directions. Numerical
+                full rank alone does not establish statistical convergence.
 
         Returns:
             :class:`numpy.ndarray`:
                 Energy values for the Ideal Chromosome optimization step.
         """    
         
+        if self.Nframes < 1:
+            raise ValueError("Accumulate at least one frame before updating IC coefficients.")
         dmax = self._n_ic
 
         self.get_HiC_exp(exp_map)
@@ -814,13 +888,8 @@ class CustomMiChroMTraining:
         
         g = -phi_sim + phi_exp   # *1/beta = 1     
     
-        B = np.zeros((dmax,dmax))
         PiPj_mean = self.get_PiPj_sim_IC()
-
-        for i, j in itertools.product(range(dmax),range(dmax)):
-            B[i,j] = PiPj_mean[i,j] - (phi_sim[i]*phi_sim[j])
-         
-        invB = sc.linalg.pinv(B)
+        invB = _covariance_pseudoinverse(PiPj_mean, phi_sim, require_full_rank=require_full_rank)
 
         self.lambdas_new = np.dot(invB,g)
         if self.IClist is None:
@@ -844,29 +913,16 @@ class CustomMiChroMTraining:
     def prob_calculation_types(self, state):
         R"""
         Calculates the contact probability matrix and the cross term of the Hessian for the type-to-type interactions optimization.
-        """    
-        PiPj = np.zeros((self.n_types,self.n_types))
-        n = int(self.n_types)
-        p_instant = np.zeros((n,n))
-        
-        just = {}
-        ind = np.triu_indices(n)
-        
-        for tt in self.header_types:
-            just[tt] = ([i for i, e in enumerate(self.ChromSeq) if e == tt])
-
+        Self contacts are excluded from both the observable and its pair count.
+        """
+        state = np.asarray(state, dtype=float)
+        if state.shape != (self.size, 3) or not np.isfinite(state).all():
+            raise ValueError("state must contain one finite 3D position per bead.")
         self.P = 0.5*(1.0 + np.tanh(self.mu*(self.r_cut - distance.cdist(state,state, 'euclidean'))))
         self.P[self.P<self.cutoff] = 0.0
         self.Pold += self.P
-        
-        vec = []
-        for pcount,q in enumerate(itertools.combinations_with_replacement(just.keys(), r=2)):
-            pairs = self.P[np.ix_(just[q[0]], just[q[1]])]
-            if pairs.size:
-                p_instant[ind[0][pcount], ind[1][pcount]] = np.mean(pairs)
-            vec.append(p_instant[ind[0][pcount], ind[1][pcount]])
-        vec = np.array(vec)
-
+        p_instant = self._type_pair_means(self.P)
+        vec = p_instant[np.triu_indices(self.n_types)]
         PiPj = np.outer(vec,vec)
         
         self.Pold_type += p_instant 
@@ -877,23 +933,27 @@ class CustomMiChroMTraining:
         R"""
         Calculates the average of the contact probability for each chromatin type (compartment annotation) from the experimental Hi-C for the Types optimization.
         """
-        n = int(self.n_types)
-        phi = np.zeros((n,n))
-        just = {}
-        ind = np.triu_indices(n)
-        
-        for tt in self.header_types:
-            just[tt] = ([i for i, e in enumerate(self.ChromSeq) if e == tt])
+        return self._type_pair_means(self.expHiC)
 
-        for pcount,q in enumerate(itertools.combinations_with_replacement(just.keys(), r=2)):
-            nt=0
-            for i, j in itertools.product(just[q[0]],just[q[1]]):
-                phi[ind[0][pcount], ind[1][pcount]] += self.expHiC[i,j]
-                nt += 1
-            if nt:
-                phi[ind[0][pcount], ind[1][pcount]] /= nt
+    def _type_pair_means(self, contact_map):
+        """Use identical distinct-bead observables for experiment and simulation.
 
-        return phi
+        Same-type blocks omit the diagonal from both numerator and denominator.
+        A type with fewer than two beads has no same-type pairs and contributes
+        zero to its mean and covariance, rather than an artificial self contact.
+        """
+        matrix = np.asarray(contact_map, dtype=float)
+        if matrix.shape != (self.size, self.size) or not np.isfinite(matrix).all():
+            raise ValueError("Contact map must be finite and match the chromosome sequence.")
+        indices = [np.flatnonzero(self.ChromSeq == kind) for kind in self.header_types]
+        means = np.zeros((self.n_types, self.n_types))
+        for row, column in itertools.combinations_with_replacement(range(self.n_types), 2):
+            block = matrix[np.ix_(indices[row], indices[column])]
+            if row == column:
+                block = block[~np.eye(len(block), dtype=bool)]
+            if block.size:
+                means[row, column] = block.mean()
+        return means
     
     
     def calc_phi_sim_types(self):
@@ -943,10 +1003,19 @@ class CustomMiChroMTraining:
 
         return(pearsonr(a1,a2)[0])
         
-    def get_lambdas_types(self, exp_map, damp=5*10**-7, write_error=True):
+    def get_lambdas_types(self, exp_map, damp=5*10**-7, write_error=True, *, require_full_rank=False):
         R"""
         Calculates the Lagrange multipliers of each type-to-type interaction and returns the matrix containing the energy values for the optimization step.
+
+        ``require_full_rank=True`` rejects numerically rank-deficient covariance
+        before updating coefficients or writing diagnostics. Collect more
+        independent, informative frames or reduce the fitted parameter set
+        (including absent types) if it fails. The default False preserves
+        pseudoinverse updates in resolved directions. Numerical full rank alone
+        does not establish statistical convergence. ``damp`` is unchanged.
         """
+        if self.Nframes < 1:
+            raise ValueError("Accumulate at least one frame before updating type coefficients.")
         self.get_HiC_exp(exp_map)
         
         phi_exp = self.calc_phi_exp_types()
@@ -965,11 +1034,7 @@ class CustomMiChroMTraining:
            
         phi_sim_linear = np.array(phi_sim_linear)
 
-        Pi2_mean = np.outer(phi_sim_linear,phi_sim_linear)
-
-        B = PiPj_mean - Pi2_mean
-    
-        invB = sc.linalg.pinv(B)
+        invB = _covariance_pseudoinverse(PiPj_mean, phi_sim_linear, require_full_rank=require_full_rank)
 
         if write_error:
             tolerance = np.sum(np.absolute(g))/np.sum(phi_exp)

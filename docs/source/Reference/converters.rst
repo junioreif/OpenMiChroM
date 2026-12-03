@@ -73,6 +73,18 @@ converter supports bead-window exports: it retains selected bead annotations,
 intervals and sigma, and remaps loops with both endpoints inside the window.
 It does not preserve arbitrary header fields such as genome assembly.
 
+Selection options such as ``frames=[1]`` preserve PDB chain and chromatin-type
+annotations written by OpenMiChroM. Duplicate model IDs and inconsistent
+per-frame topology are rejected instead of silently dropping or relabeling data.
+
+For local HDF5 input, frame and bead selection is applied before coordinate
+datasets are read. ``max_memory_mb`` checks the selected payload first.
+Text formats are parsed in memory and have an additional conservative input
+size check before parsing; selecting a small output does not bypass that
+input check. This option is an allocation guard, not a hard limit on the
+Python process's total memory. Use ``allow_large=True`` only when the
+available memory is sufficient.
+
 .. code-block:: python
 
    from OpenMiChroM.Converters import ndb_to_cndb
