@@ -152,9 +152,8 @@ Provenance
 ==========
 
 The supported route inventory and historical format behavior were informed by
-the `NDB-Converters repository <https://github.com/mellofariam/NDB-Converters>`_,
-developed by Matheus Mello, Vinicius Contessoto, and Antonio B. Oliveira
-Junior.  That repository does not declare a software license.  OpenMiChroM's
+the `NDB-Converters repository <https://github.com/mellofariam/NDB-Converters>`_.
+That repository does not declare a software license. OpenMiChroM's
 implementation is therefore a new library implementation; no source files
 from that repository are copied into this package.
 

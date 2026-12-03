@@ -49,17 +49,16 @@ Converters and the wider software ecosystem
 --------------------------------------------
 
 The `NDB-Converters project <https://github.com/mellofariam/NDB-Converters>`_
-by **Matheus Mello, Vinícius Contessoto, and Antonio B. Oliveira Junior**
-established the conversion workflows that informed this package. Its
-`source headers <https://github.com/mellofariam/NDB-Converters/blob/master/cndb2ndb.py>`_
-identify these developers. OpenMiChroM provides a new library implementation
+established the conversion workflows that informed this package.
+OpenMiChroM provides a new library implementation
 of those workflows; it does not copy the original unlicensed source files.
 See :doc:`/Reference/converters` for supported formats and limitations.
 
 We also thank the **OpenMM, SciPy, pandas, and scikit-learn** developers and
 contributors for the simulation and analysis libraries used by OpenMiChroM,
-and the **polychrom** community for earlier inspiration acknowledged in the
-:doc:`references </Reference/references>`. Cite the software and methods
+and the `polychrom community <https://github.com/open2c/polychrom>`_ for earlier
+inspiration. Its software record is available on
+`Zenodo <https://zenodo.org/records/3579473>`_. Cite the software and methods
 actually used in your analysis, following each project's guidance.
 
 Data and scientific references

@@ -7,19 +7,18 @@ Oliveira Junior et al., *A scalable computational approach for simulating
 complexes of multiple chromosomes*, Journal of Molecular Biology **433**,
 166700 (2021), `doi:10.1016/j.jmb.2020.10.034 <https://doi.org/10.1016/j.jmb.2020.10.034>`__.
 Report the installed version; for an unreleased checkout, also report the
-commit from ``git rev-parse HEAD``.
+commit from ``git rev-parse HEAD``. For simulations, also record the OpenMM
+version and CPU/GPU platform.
 
 Add references for the methods and data you actually used:
 
-- **Simulation engine:** when running simulations with OpenMM 8, also cite
-  Eastman et al. :cite:p:`eastman_openmm_2024` and report the OpenMM version
-  and CPU/GPU platform.
 - **MiChroM energy function:** Di Pierro et al. introduced the transferable
   model of interphase chromosome architecture :cite:p:`di_pierro_transferable_2016`.
-- **Parameter optimization:** cite Oliveira Junior et al. for training
+- **MiChroM parameter optimization:** cite Oliveira Junior et al. for training
   compartment and genomic-distance interactions from Hi-C
-  :cite:p:`oliveira_downsampled_2021`. For the full-inversion (FI-Chrom)
-  workflow that infers locus-pair interactions, cite the FI-Chrom paper
+  :cite:p:`oliveira_downsampled_2021`.
+- **FI-Chrom full-inversion optimization:** for the workflow that infers
+  locus-pair interactions, cite Oliveira Junior et al.
   :cite:p:`oliveira_full_inversion_2026`.
 - **NDB and CNDB files:** cite the Nucleome Data Bank resource
   :cite:p:`contessoto_nucleome_2021`. If you use a deposited trajectory,
@@ -27,9 +26,10 @@ Add references for the methods and data you actually used:
 - **Chicken DT40 and entry into mitosis:** for the
   :doc:`50 kb annealing tutorial </Tutorials/Tutorial_DT40_Annealing_50kb>`,
   cite Contessoto et al. for modeling chromosome 7 across the cell cycle
-  :cite:p:`contessoto_cell_cycle_2025` and
-  Gibcus et al. if you use the experimental time-resolved Hi-C data
-  :cite:p:`gibcus_mitotic_2018`.
+  :cite:p:`contessoto_cell_cycle_2025`.
+- **Cell-specific structural ensembles:** for the workflow comparing predicted
+  ensembles across cell lines and with microscopy, cite Cheng et al.
+  :cite:p:`cheng_exploring_2020`.
 - **Axial pulling:** for the separate
   :doc:`pulling tutorial </Tutorials/Tutorial_Pulling>`, cite Ruben et al.
   :cite:p:`ruben_pulling_2023`.

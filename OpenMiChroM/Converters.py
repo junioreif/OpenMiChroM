@@ -3,8 +3,7 @@
 This module provides a reusable, side-effect-free replacement for the historical
 command-line scripts in ``mellofariam/NDB-Converters``.  The format behavior is
 reimplemented here rather than copied: that repository does not currently
-declare a software license.  We acknowledge the original converter work by
-Vinicius G. Contessoto, Matheus F. Mello, and Antonio B. Oliveira Junior.
+declare a software license.  We acknowledge the original NDB-Converters project.
 
 The supported routes are CNDB <-> NDB, NDB <-> PDB, NDB <-> SpaceWalk text
 (``.spw``), GRO -> NDB, and Bintu-layout CSV -> NDB.  Binary OpenMiChroM SWB

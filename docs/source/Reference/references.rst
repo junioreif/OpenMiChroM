@@ -2,13 +2,12 @@
 References
 ==========
 
-For guidance on which papers to cite, see :doc:`citing`. The references below
-are also available as a :download:`BibTeX file <OpenMiChroM.bib>`.
+These papers describe OpenMiChroM and the group's models, methods, and
+applications. See :doc:`citing` to choose the reference for each workflow.
+The list is also available as a :download:`BibTeX file <OpenMiChroM.bib>`.
+Acknowledgements for third-party tools are listed separately under
+:doc:`software credits </Developer/structural_file_io_credits>`.
 
 .. bibliography::
    :all:
    :style: unsrt
-
-Parts of OpenMiChroM were inspired by
-`polychrom <https://github.com/open2c/polychrom>`_.
-Its software record is available on `Zenodo <https://zenodo.org/records/3579473>`_.

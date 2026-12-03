@@ -50,23 +50,33 @@ def test_documentation_dependencies_exclude_known_affected_versions():
 def test_citation_guide_distinguishes_methods_and_data():
     content = (DOCS / "Reference/citing.rst").read_text()
     bibliography = (DOCS / "Reference/OpenMiChroM.bib").read_text()
-    for key in ("eastman_openmm_2024", "di_pierro_transferable_2016", "oliveira_downsampled_2021",
+    for key in ("di_pierro_transferable_2016", "oliveira_downsampled_2021",
                 "oliveira_full_inversion_2026", "contessoto_nucleome_2021",
-                "contessoto_cell_cycle_2025", "gibcus_mitotic_2018", "ruben_pulling_2023"):
+                "contessoto_cell_cycle_2025", "cheng_exploring_2020", "ruben_pulling_2023"):
         assert key in content and "{" + key + "," in bibliography
     assert "Oliveira, Jr., Antonio B." in bibliography
+    assert set(re.findall(r"@article\{([^,]+),", bibliography)) == {
+        "oliveira_junior_scalable_2021", "contessoto_nucleome_2021",
+        "cheng_exploring_2020", "di_pierro_transferable_2016",
+        "oliveira_downsampled_2021", "oliveira_full_inversion_2026",
+        "contessoto_cell_cycle_2025", "ruben_pulling_2023",
+    }
 
 
 def test_streaming_credits_are_visible_and_distinguish_upstream_components():
     content = (DOCS / "Developer/structural_file_io_credits.rst").read_text()
     for attribution in (
         "Jim Robinson", "Jonathan J. Helmus", "Pyfive Development Team",
-        "Zarr developers", "Matheus Mello", "BSD-3-Clause",
+        "Zarr developers", "NDB-Converters", "BSD-3-Clause",
         "https://github.com/jrobinso/hdf5-indexer",
         "https://github.com/jrobinso/hdf5-indexed-reader",
         "https://github.com/NCAS-CMS/pyfive",
     ):
         assert attribution in content
+    converter_credit = content.split("Converters and the wider software ecosystem", 1)[1]
+    converter_credit = converter_credit.split("We also thank", 1)[0]
+    for personal_name in ("Matheus", "Vinícius", "Antonio"):
+        assert personal_name not in converter_credit
     for page in (
         "index.rst", "Tutorials/index.rst", "Reference/citing.rst",
         "Reference/cndb_stream.rst", "Tutorials/stream_remote_cndb_explained.rst",

@@ -6,7 +6,7 @@ Introduction
 
 OpenMiChroM is a Python library for simulating and analyzing chromosome
 dynamics :cite:p:`oliveira_junior_scalable_2021`. It uses OpenMM to simulate
-one or more chromosome chains on a CPU or GPU :cite:p:`eastman_openmm_2024`.
+one or more chromosome chains on a CPU or GPU.
 The MiChroM energy function
 relates chromatin type and genomic separation to the ensemble of folded
 chromosome structures :cite:p:`di_pierro_transferable_2016`.
