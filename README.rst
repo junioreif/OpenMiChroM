@@ -180,8 +180,12 @@ order. If there are too many separate ranges, the reader fetches their
 enclosing interval; inspect ``selection_strategy`` in ``stream_stats()``.
 When type metadata is present in the index, remote and local workflows both
 populate ``ChromSeq`` and ``dictChromSeq``.
-The embedded HDF5 metadata reader includes MIT-licensed vendored components from
-``hdf5-indexed-reader``/``pyfive`` under ``OpenMiChroM/_cndb_stream/_vendor``.
+The embedded HDF5 metadata reader adapts ``pyfive`` (BSD-3-Clause), including
+Zarr-derived selection code (MIT). The index follows Jim Robinson's
+``hdf5-indexer`` convention, also used by ``hdf5-indexed-reader``. We thank
+these projects' developers and contributors; see the
+`software credits <https://github.com/junioreif/OpenMiChroM/blob/prep-2.0/docs/source/Developer/structural_file_io_credits.rst>`__
+for attribution, upstream links, and bundled license notices.
 
 Classic CNDB files use format version 1; the reporter's version 2 layout
 adds a Header and can embed a byte-range index when the writer closes.
@@ -192,8 +196,9 @@ write → local read → HTTP read workflow, run the
 An ``index_cache_path`` is optional. When supplied, the parsed embedded index is
 written atomically as a persistent JSON.gz file and is owned by the caller; it is
 not deleted automatically. Without that option, metadata caching is in memory
-only and is released by ``close()``. Use ``with CndbTools().load(...) as tools``
-or call ``tools.close()`` to release local files and remote readers promptly.
+only. ``close()`` stops further reads, but cached metadata can remain in memory
+while the reader object exists. Use ``with CndbTools().load(...) as tools``
+or call ``tools.close()`` to close readers and release local file handles promptly.
 
 Resources
 =========

@@ -56,11 +56,13 @@ The relationship between modules is:
   or embedded HDF5 object indexes, inspect dataset metadata, compute coordinate
   byte ranges, and read those bytes locally or remotely.
 
-Vendored pyfive / hdf5-indexed-reader backend
+Adapted pyfive backend
   Located under ``OpenMiChroM/_cndb_stream/_vendor/hdf5_indexed_reader``. It is
   used to inspect HDF5 object headers and dataset metadata from a seekable
   file-like object. For remote files, that file-like object is backed by HTTP
-  Range requests.
+  Range requests. The directory has a historical name; the Python reader is
+  adapted from pyfive, not the JavaScript ``hdf5-indexed-reader`` package.
+  See :doc:`structural_file_io_credits` for upstream attribution and licenses.
 
 ``h5py``
   Used for normal local CNDB behavior, local index building, local HDF5

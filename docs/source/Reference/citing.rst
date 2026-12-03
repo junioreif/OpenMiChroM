@@ -41,3 +41,14 @@ the package version and commit identify the implementation used.
 See the :doc:`full references <references>` or
 :download:`download the BibTeX file <OpenMiChroM.bib>`.
 
+Credit streaming tools and data producers
+------------------------------------------
+
+Remote CNDB access also builds on community tools, including Jim Robinson's
+``hdf5-indexer`` and ``hdf5-indexed-reader`` projects, and ``pyfive`` by Jonathan
+J. Helmus and the Pyfive Development Team and contributors. See
+:doc:`software credits and acknowledgements </Developer/structural_file_io_credits>`
+for their distinct roles, upstream links, and other contributors. These
+software credits complement, rather than replace, the NDB/CNDB paper and the
+references for the particular dataset you used.
+

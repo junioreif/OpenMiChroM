@@ -1,8 +1,10 @@
 OpenMiChroM
 ===========
 
-Simulate chromosome dynamics, analyze structural ensembles, and work with
-local or remotely indexed CNDB trajectories using Python and OpenMM.
+Simulate chromosome dynamics, analyze chromosome structures, and work with
+CNDB trajectories stored on your computer or available online, using Python
+and OpenMM. For supported online files, you can read selected frames without
+downloading the whole trajectory.
 This documentation accompanies the **2.0 release candidate**; examples and
 API descriptions refer to this checkout, not the older published package.
 
@@ -32,6 +34,7 @@ Use :doc:`How to cite <Reference/citing>` when reporting your methods and result
 
    Reference/citing
    Reference/references
+   Developer/structural_file_io_credits
    OpenMiChroM
    Reference/converters
    Reference/structural_variants
@@ -46,7 +49,6 @@ Use :doc:`How to cite <Reference/citing>` when reporting your methods and result
    Developer/structural_file_io_explained
    Developer/structural_file_formats
    Developer/structural_file_io_design
-   Developer/structural_file_io_credits
    Developer/structural_file_io_changelog
    Developer/structural_file_io_remaining_work
    Developer/public_structural_file_compatibility

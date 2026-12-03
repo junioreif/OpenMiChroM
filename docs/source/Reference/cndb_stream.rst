@@ -2,6 +2,17 @@
 CNDB format and I/O
 =====================
 
+CNDB stores chromosome structures as a series of frames (saved configurations).
+You can read a file on your computer or select frames and beads from a
+supported online file without downloading the whole trajectory. A bead
+represents a genomic region at the resolution used to build the model.
+Streaming reads the file's index and metadata as well as the coordinates you
+request, so a small selection does not mean the total download is equally small.
+
+Start with :doc:`/Tutorials/stream_remote_cndb` for a runnable example or
+:doc:`/Tutorials/stream_remote_cndb_explained` for a plain-language explanation.
+The details below describe the file format and reader options.
+
 ``CndbTools.load`` accepts either a local path (including
 ``os.PathLike`` objects) or an HTTP(S) URL. Strings are classified as remote
 only when they contain a URL delimiter and pass strict scheme/host validation;
@@ -28,7 +39,7 @@ the following attributes on the HDF5 root:
    format = "cndb"
    format_version = "1.0.0"
 
-Readers use semantic major-version compatibility:
+The reader checks the file-format version before loading coordinates:
 
 * Missing metadata and explicit 0.x versions are read as legacy files with a
   ``LegacyCNDBVersionWarning``.
@@ -40,9 +51,10 @@ Readers use semantic major-version compatibility:
 * Malformed versions, unknown format markers, and future major versions fail
   before coordinate data is returned.
 
-The index has its own format, layout, and version fields. Both index and CNDB
-versions declared by the index are validated. A user-supplied sidecar must
-match the exact source file; rebuild it if that file has changed.
+The index is a lookup table that tells the reader where data is stored in the
+file. It has its own format, layout, and version fields, which are also checked.
+A separate index file, also called a sidecar, must describe the same trajectory
+file you are opening. Rebuild the index if you change that file.
 
 Radial analysis compatibility
 =============================
@@ -61,12 +73,13 @@ byte order from the local file or bounded remote header reads. If that recovery
 fails, reading raises an actionable error rather than guessing; rebuild the
 sidecar with ``build_index()`` or use the embedded-index reader.
 
-Embedded metadata is cached in a bounded in-memory reader by default and is
-discarded at ``close()``. If ``index_cache_path`` is supplied, the parsed object
-index is written atomically as JSON.gz. That persistent file is caller-owned and
-is intentionally not removed by ``close()``. Temporary ``.tmp`` cache files are
-removed on both success and failure. ``index_path`` selects a caller-provided
-local sidecar; ``index_url`` selects a remote sidecar.
+Metadata byte reads use a bounded memory buffer. The parsed index and cached
+metadata can remain in memory while the reader object exists; ``close()``
+stops further reads. If ``index_cache_path`` is supplied, the parsed object
+index is also saved as a JSON.gz file. This saved cache belongs to you and is
+not removed by ``close()``. Temporary ``.tmp`` cache files are removed on both
+success and failure. ``index_path`` selects a separate index file on your
+computer; ``index_url`` selects one available online.
 
 Use a context manager whenever practical:
 
@@ -78,10 +91,21 @@ Use a context manager whenever practical:
        coordinates = tools.xyz(frames=[1], beadSelection=range(100))
        print(tools.stream_stats())
 
-``close()`` is idempotent for local and remote readers. Access after closure
-fails explicitly. ``stream_stats()`` separates index, metadata, and coordinate
-bytes so callers and tests can verify that only requested ranges were read.
+Calling ``close()`` more than once is safe for local and remote readers.
+Trying to read a closed file raises an error. ``stream_stats()`` reports index,
+metadata, and coordinate bytes separately, so you can see how much data was read.
 
 Default remote tests use a temporary local HTTP range server and require no
-network. The optional live ENCODE check is enabled by
+internet access. The optional live ENCODE check is enabled by
 ``OPENMICHROM_RUN_ENCODE_STREAM_TESTS=1`` or ``scripts/validate.py --network``.
+
+Credits and related references
+==============================
+
+CNDB streaming builds on Jim Robinson's ``hdf5-indexer`` and
+``hdf5-indexed-reader`` projects and an adapted ``pyfive`` reader by Jonathan
+J. Helmus and the Pyfive Development Team and contributors. See
+:doc:`software credits </Developer/structural_file_io_credits>` for their roles,
+the Zarr-derived selection code, h5py/HDF5, and license notices. Use the
+:doc:`citation guide <citing>` to credit the NDB/CNDB resource and the data
+producers for your selected trajectory.

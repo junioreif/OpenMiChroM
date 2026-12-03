@@ -24,11 +24,12 @@ before choosing **Run All**:
    os.environ["OPENMM_CPU_THREADS"] = "1"
 
 All fifteen notebooks can be checked offline in this mode. File-conversion
-examples create tiny temporary fixtures; simulation notebooks use bundled
-inputs and reduced step counts. Most short runs take seconds to a few minutes,
-depending on the computer. They test execution and analysis, not equilibrium
-or fit convergence. MiChroM optimization deliberately skips parameter updates
-and curve fitting when the reduced sample cannot determine the covariance.
+examples create small temporary example files; simulation notebooks use
+bundled inputs and short runs. Most short runs take seconds to a few minutes,
+depending on the computer. These checks show that the steps execute, but not
+that a simulation has equilibrated or that fitted parameters have converged.
+The short MiChroM optimization example collects too few independent samples
+to fit parameters reliably, so it skips parameter updates and curve fitting.
 
 Without this setting, several simulation notebooks use production step counts
 and the remote-streaming example accesses ENCODE. The DT40 notebook has its
@@ -54,11 +55,14 @@ multiple chromosomes builds on the same concepts. Inputs are bundled.
 2. Read, convert, and stream trajectories
 -----------------------------------------
 
-These workflows can be used independently of simulation. Begin with file
-detection, choose either the eight-route NDB converters or selected-frame
-structural conversion, then write an indexed CNDB before trying remote access.
-The writing tutorial includes a local read and HTTP round trip. Only the
-remote tutorial's full mode and explicitly enabled public probes need internet.
+These workflows can be used without running a simulation. Begin with file
+detection to identify your input format, then choose a conversion tutorial.
+The NDB converters cover eight conversion types; structural conversion lets
+you export selected frames or chromosome regions. To share a trajectory for
+online access, write an indexed CNDB: its index tells the reader where to find
+each frame. The writing tutorial tests reading the file both directly and
+through a small web server on your computer. Only the remote tutorial's full
+mode and optional tests against public servers need internet.
 
 .. toctree::
    :maxdepth: 1
@@ -111,3 +115,14 @@ and simulation/sampling lengths. For an unreleased checkout, include the Git
 commit. The :doc:`citation guide </Reference/citing>` distinguishes the software,
 model, optimization, file-format resource, and application papers so you can
 cite the methods and data actually used.
+
+Software and community credits
+-------------------------------
+
+These workflows build on tools developed by other research and open-source
+communities. In particular, CNDB streaming benefits from Jim Robinson's HDF5
+indexing projects and the pyfive reader by Jonathan J. Helmus and the Pyfive
+Development Team and contributors. The
+:doc:`credits page </Developer/structural_file_io_credits>` explains these
+contributions and also acknowledges Zarr, h5py, HDF5, the NDB-Converters
+developers, and the wider software ecosystem.

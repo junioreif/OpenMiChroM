@@ -1,6 +1,8 @@
 """Keep candidate onboarding, references and dependency guidance coherent."""
+import ast
 from pathlib import Path
 import re
+from textwrap import dedent
 
 from packaging.requirements import Requirement
 
@@ -53,3 +55,41 @@ def test_citation_guide_distinguishes_methods_and_data():
                 "contessoto_cell_cycle_2025", "gibcus_mitotic_2018", "ruben_pulling_2023"):
         assert key in content and "{" + key + "," in bibliography
     assert "Oliveira, Jr., Antonio B." in bibliography
+
+
+def test_streaming_credits_are_visible_and_distinguish_upstream_components():
+    content = (DOCS / "Developer/structural_file_io_credits.rst").read_text()
+    for attribution in (
+        "Jim Robinson", "Jonathan J. Helmus", "Pyfive Development Team",
+        "Zarr developers", "Matheus Mello", "BSD-3-Clause",
+        "https://github.com/jrobinso/hdf5-indexer",
+        "https://github.com/jrobinso/hdf5-indexed-reader",
+        "https://github.com/NCAS-CMS/pyfive",
+    ):
+        assert attribution in content
+    for page in (
+        "index.rst", "Tutorials/index.rst", "Reference/citing.rst",
+        "Reference/cndb_stream.rst", "Tutorials/stream_remote_cndb_explained.rst",
+        "_templates/footer.html",
+    ):
+        assert "Developer/structural_file_io_credits" in (DOCS / page).read_text()
+
+
+def test_streaming_first_example_defines_url_and_closes_reader():
+    content = (DOCS / "Tutorials/stream_remote_cndb_explained.rst").read_text()
+    first = content.split(".. code-block:: python\n\n", 1)[1]
+    lines = []
+    for line in first.splitlines():
+        if line and not line.startswith("   "):
+            break
+        lines.append(line)
+    example = dedent("\n".join(lines))
+    tree = ast.parse(example)
+    assert any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "ENCODE_URL" for target in node.targets)
+        for node in tree.body
+    )
+    assert any(isinstance(node, ast.With) for node in tree.body)
+    assert "/tmp/" not in example
+    assert "120 bytes is only the coordinate" in content
