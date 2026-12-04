@@ -1,80 +1,93 @@
-Structural File I/O Credits and Provenance
-==========================================
+Software credits and acknowledgements
+======================================
 
-OpenMiChroM structural I/O combines established OpenMiChroM CNDBTools behavior
-with new internal detection, streaming, writing, and conversion code. This page
-records provenance so future maintenance is clear.
+OpenMiChroM builds on community software. We thank the developers and
+contributors whose work makes chromosome simulation, analysis, and online
+trajectory access possible. This page explains what each project contributes;
+the :doc:`citation guide </Reference/citing>` explains which scientific papers
+to cite for your work.
 
-hdf5-indexed-reader and pyfive
+CNDB streaming: tools and developers
+------------------------------------
+
+* **Jim Robinson and contributors** developed
+  `hdf5-indexer <https://github.com/jrobinso/hdf5-indexer>`_ and
+  `hdf5-indexed-reader <https://github.com/jrobinso/hdf5-indexed-reader>`_.
+  These projects provide an index convention and a way to access datasets in
+  large HDF5 files over the web. OpenMiChroM's embedded index follows that
+  convention. Its writer implements the compatible index internally; users
+  do not need to install either project separately.
+* **Jonathan J. Helmus and the Pyfive Development Team and contributors**
+  developed `pyfive <https://github.com/NCAS-CMS/pyfive>`_, the Python HDF5
+  reader adapted inside OpenMiChroM. It reads information about the file's
+  layout so the streaming code can locate selected frames and beads.
+  The bundled code is based on **pyfive 1.0.1**, not on the JavaScript
+  ``hdf5-indexed-reader`` package. The upstream
+  `author list <https://github.com/NCAS-CMS/pyfive/blob/v1.0.1/pyproject.toml>`_
+  credits the team and individual contributors.
+* **The Zarr developers and contributors** provided array-selection code
+  reused within pyfive's ``indexing.py``. This contribution is credited
+  separately from the HDF5 index convention; OpenMiChroM does not require
+  installing `Zarr <https://github.com/zarr-developers/zarr-python>`_ for
+  CNDB streaming.
+* **The h5py contributors and The HDF Group** provide
+  `h5py <https://docs.h5py.org/en/stable/>`_ and
+  `HDF5 <https://www.hdfgroup.org/solutions/hdf5/>`_. OpenMiChroM uses them to
+  read, inspect, and write local CNDB files. The remote path uses pyfive for
+  metadata and Python's ``urllib`` for HTTP requests.
+* **The NumPy and Python communities** provide coordinate arrays and the
+  standard-library tools used to request, decode, and process file contents.
+  See NumPy's `citation guidance <https://numpy.org/citing-numpy/>`_ when
+  reporting work that relies on it.
+
+OpenMiChroM connects these components through ``CndbTools`` and adds CNDB
+selection, analysis, caching, and transfer statistics. The integration grew
+from the separate ``cndb-stream`` prototype; no separate prototype package is
+needed. Crediting the integration does not replace credit to the tools above.
+
+Converters and the wider software ecosystem
+--------------------------------------------
+
+The `NDB-Converters project <https://github.com/mellofariam/NDB-Converters>`_
+established the conversion workflows that informed this package.
+OpenMiChroM provides a new library implementation
+of those workflows; it does not copy the original unlicensed source files.
+See :doc:`/Reference/converters` for supported formats and limitations.
+
+We also thank the **OpenMM, SciPy, pandas, and scikit-learn** developers and
+contributors for the simulation and analysis libraries used by OpenMiChroM,
+and the `polychrom community <https://github.com/open2c/polychrom>`_ for earlier
+inspiration. Its software record is available on
+`Zenodo <https://zenodo.org/records/3579473>`_. Cite the software and methods
+actually used in your analysis, following each project's guidance.
+
+Data and scientific references
 ------------------------------
 
-The internal remote HDF5 metadata reader vendors MIT-licensed pyfive-based code
-from ``hdf5-indexed-reader`` under:
+The **Nucleome Data Bank** introduced the NDB/CNDB resource and should be
+credited when using it :cite:p:`contessoto_nucleome_2021`. The streaming
+tutorial also uses data distributed through the **ENCODE Portal**. For a
+downloaded or streamed trajectory, record its accession and credit its data
+producers and associated study, not only the portal that hosts it. The
+`ENCFF161DID record <https://www.encodeproject.org/files/ENCFF161DID/>`_
+identifies the example used in the remote-streaming notebook.
+
+Bundled source and license notices
+----------------------------------
+
+The adapted pyfive code remains in the historical directory:
 
 .. code-block:: text
 
-   OpenMiChroM/_cndb_stream/_vendor/hdf5_indexed_reader/
+   OpenMiChroM/_cndb_stream/_vendor/hdf5_indexed_reader/pyfive/
 
-The vendored license file is preserved in that directory. OpenMiChroM uses this
-backend to inspect HDF5 object headers and dataset metadata through byte-range
-reads.
+The directory name does not identify its upstream source. The package includes
+pyfive's **BSD-3-Clause** notice and the **MIT** notice for the Zarr-derived
+selection code. The existing Jim Robinson MIT notice is also retained.
+These notices accompany the source and wheel distributions; OpenMiChroM's
+own license does not replace them. Upstream source links and version details
+are recorded in ``OpenMiChroM/_cndb_stream/_vendor/README.md``.
 
-hdf5-indexer behavior
----------------------
-
-The embedded CNDB index writer reimplements the small behavior used by
-``hdf5-indexer``:
-
-- walk HDF5 groups with pyfive
-- map group paths to child object-header offsets
-- gzip the JSON object-offset map
-- store it as an opaque HDF5 dataset named ``/_index``
-- store the ``/_index`` object-header offset in root attribute
-  ``_index_offset``
-
-The implementation in OpenMiChroM is internal and does not depend on the
-external ``hdf5-indexer`` package.
-
-cndb-stream prototype
----------------------
-
-The internal streaming backend grew from the separate ``cndb-stream`` prototype
-developed to validate remote byte-range CNDB access against real ENCODE CNDB
-files. That prototype demonstrated:
-
-- embedded HDF5 index loading without a sibling checkout
-- strict HTTP ``206 Partial Content`` enforcement
-- exact coordinate byte reads for contiguous, uncompressed frame datasets
-- index caching and byte accounting
-
-The useful backend behavior has now been incorporated into OpenMiChroM
-CNDBTools as internal code, so users do not need to install a separate
-``cndb-stream`` package.
-
-NDB-Converters inspiration
---------------------------
-
-The structural converter layer was inspired by the practical need addressed by
-NDB conversion utilities. No NDB-Converters source code was copied into
-OpenMiChroM because no license file was available at the time of this work.
-
-The converter implementation in ``OpenMiChroM._structural_io.converters`` was
-written clean-room from OpenMiChroM's own file examples and the public textual
-shape of NDB/PDB/CNDB records.
-
-Core dependencies
------------------
-
-The structural I/O layer also uses standard project dependencies:
-
-- Python standard-library ``urllib`` and ``http.server`` for HTTP Range access
-  and tests
-- ``NumPy`` for coordinate arrays
-- ``h5py`` for local HDF5/CNDB writing and inspection
-
-License notes
--------------
-
-Vendored third-party license files must remain in the source tree and package
-distributions. New OpenMiChroM structural I/O code follows the repository's
-license.
+The embedded writer stores an object-location map as gzip-compressed JSON in
+``/_index`` and its location in ``_index_offset``, following ``hdf5-indexer``.
+For implementation details, see :doc:`structural_file_io_explained`.

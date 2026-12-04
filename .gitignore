@@ -3,3 +3,11 @@ OpenMiChroM.egg-info
 __pycache__/
 *.pyc
 *.pyo
+
+# Local build and validation outputs
+build/
+dist/
+docs/_build/
+.pytest_cache/
+.openmichrom-cache/
+*.index.json.gz

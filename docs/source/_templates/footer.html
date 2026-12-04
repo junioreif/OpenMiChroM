@@ -1,0 +1,9 @@
+{% extends "!footer.html" %}
+{% block extrafooter %}
+  {{ super() }}
+  <p>
+    OpenMiChroM builds on community software.
+    <a href="{{ pathto('Developer/structural_file_io_credits') }}">Software and developer credits</a>,
+    including the tools behind CNDB streaming.
+  </p>
+{% endblock %}

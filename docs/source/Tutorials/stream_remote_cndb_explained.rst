@@ -1,32 +1,50 @@
 How Remote CNDB Streaming Works
 ===============================
 
-This page gives a shorter user-facing explanation of the remote CNDB streaming
-backend used by ``CndbTools.from_remote(...)``. For implementation details, see
-``Developer/structural_file_io_explained`` in the documentation tree.
+Streaming means reading part of an online file without downloading it all.
+This page explains how to do that with ``CndbTools.from_remote(...)``.
+For a runnable notebook, start with :doc:`stream_remote_cndb`; its short mode
+works offline. Implementation details are in
+:doc:`/Developer/structural_file_io_explained`.
 
 The core idea
 -------------
 
-Large CNDB/HDF5 files can be too large to download just to analyze a few
-frames or loci. CNDBTools can now open an indexed remote CNDB/HDF5 file and
-read only the bytes needed for the requested coordinates.
+You may only need a few saved structures (**frames**) or chromosome regions
+(**beads**) from a large trajectory. An **index** is a lookup table that tells
+the reader where those coordinates are stored in the file. CNDBTools uses it
+to read your selection without downloading the whole trajectory.
 
-For example:
+Opening the file also reads the index and other information about its layout
+(**metadata**). Compressed data may require reading a larger block than the
+coordinates you requested. The statistics below show these costs separately.
+
+The following example uses the public ENCODE file ``ENCFF161DID`` and needs
+internet access. It selects frame 1 and the first ten beads. Bead positions
+start at zero; ``range(0, 10)`` includes positions 0 through 9. Use the frame
+identifiers stored in your file; they are not necessarily consecutive.
 
 .. code-block:: python
 
    from OpenMiChroM.CndbTools import CndbTools
 
-   tools = CndbTools.from_remote(
-       h5_url=ENCODE_URL,
-       trajectory="replica1_chr1",
-       index_cache_path="/tmp/ENCFF161DID.embedded-index.json.gz",
+   ENCODE_URL = (
+       "https://encode-public.s3.amazonaws.com/2023/02/02/"
+       "7f75d816-342a-4b49-adbd-aaa499dc5201/ENCFF161DID.cndb"
    )
 
-   xyz = tools.xyz(frames=[1], beadSelection=range(0, 10))
-   print(xyz.shape)
-   print(tools.stream_stats())
+   with CndbTools.from_remote(
+       h5_url=ENCODE_URL,
+       trajectory="replica1_chr1",
+       index_cache_path="ENCFF161DID.embedded-index.json.gz",
+   ) as tools:
+       xyz = tools.xyz(frames=[1], beadSelection=range(0, 10))
+       print(xyz.shape)  # (1 frame, 10 beads, 3 coordinates)
+       print(tools.stream_stats())
+
+The ``with`` block closes the reader when you finish, including if an error
+occurs. The cache is a small index file saved in your working folder; it does
+not contain the trajectory coordinates.
 
 For a ``float32`` coordinate dataset, 10 beads require:
 
@@ -35,7 +53,9 @@ For a ``float32`` coordinate dataset, 10 beads require:
    10 beads * 3 coordinates * 4 bytes = 120 coordinate bytes
 
 The full ENCODE file used in the tutorial is about 139 GB. The call above does
-not download that file.
+not download that whole file. However, **120 bytes is only the coordinate
+payload**, not the total download: the first open also reads about 25.5 MB of
+index data plus metadata for this particular file.
 
 What is read from the remote file?
 ----------------------------------
@@ -44,13 +64,12 @@ There are three categories of bytes:
 
 ``index_bytes_read``
   The embedded HDF5 index payload. For the ENCODE example this is about
-  25.5 MB on a cold open. If ``index_cache_path`` is used, later opens can load
+  25.5 MB on the first open without a cache. If ``index_cache_path`` is used, later opens can load
   this metadata from the local cache instead.
 
 ``metadata_bytes_read``
   HDF5 object headers and dataset metadata needed to find coordinate datasets.
-  This may include small cache overfetch from the internal HDF5 metadata
-  reader.
+  The reader may fetch nearby bytes together to reduce the number of requests.
 
 ``data_bytes_read``
   Coordinate or chunk payload bytes. For contiguous uncompressed datasets this
@@ -98,8 +117,9 @@ as:
 
    /replica1_chr1/spatial_position/1
 
-Without that embedded object index, a remote HDF5 reader would have to walk the
-file structure remotely, which is unsafe and inefficient for very large files.
+Without an embedded index or a compatible separate index, finding each dataset
+can require many remote requests. OpenMiChroM's streaming reader requires an
+index; it does not silently download the entire file as a fallback.
 
 How coordinate bytes are computed
 ---------------------------------
@@ -142,46 +162,41 @@ similar wall time if each requires one HTTP request. The benefit is that the
 coordinate payload is much smaller, and the savings become larger when reading
 many frames or repeatedly analyzing selected loci.
 
-Use an index cache for repeated work:
-
-.. code-block:: python
-
-   tools = CndbTools.from_remote(
-       h5_url=ENCODE_URL,
-       trajectory="replica1_chr1",
-       index_cache_path="/tmp/ENCFF161DID.embedded-index.json.gz",
-   )
-
-The first open may read the embedded index from the remote file. Later opens
-can reuse the cache and skip that remote index read.
+Keep the same ``index_cache_path`` in the example above when reopening the
+same unchanged file. Later opens can reuse the saved index and skip that
+remote index read. If you replace or modify the trajectory, rebuild the file's
+index and use a new cache path; both the index and cache must match the file.
 
 Contiguous and non-contiguous bead selections
 ---------------------------------------------
 
-Contiguous selections are most efficient:
+Adjacent beads are the most efficient selection. Inside the ``with`` block
+above, replace the ``xyz`` line with:
 
 .. code-block:: python
 
-   tools.xyz(frames=[1], beadSelection=range(0, 100))
+   xyz = tools.xyz(frames=[1], beadSelection=range(0, 100))
 
-Sparse selections are coalesced when possible:
+You can also select beads separated along the chromosome. Nearby beads are
+grouped into a small number of reads:
 
 .. code-block:: python
 
-   tools.xyz(frames=[1], beadSelection=[0, 1, 2, 10, 11, 12])
+   xyz = tools.xyz(frames=[1], beadSelection=[0, 1, 2, 10, 11, 12])
 
 The backend can read two ranges, ``0:3`` and ``10:13``, then reassemble the
 requested order in memory. If a sparse selection would require too many tiny
-HTTP requests, CNDBTools may read the smallest enclosing range and subset in
-memory. ``stream_stats()`` reports the strategy and any overfetch.
+HTTP requests, CNDBTools may read the smallest enclosing range and select the
+requested beads in memory. ``stream_stats()`` reports the strategy and any
+**overfetch**: extra bytes read beyond the requested coordinates.
 
 Chunked and compressed datasets
 -------------------------------
 
-Contiguous uncompressed frame datasets are the exact-byte fast path. Chunked
-datasets are different because HDF5 chunks are the smallest decodable unit.
-When a bead range intersects a chunk, the backend may need to read the whole
-chunk and then slice the requested rows.
+When a frame is stored in one continuous, uncompressed block, the reader can
+fetch just the requested coordinate bytes. Other files divide data into
+blocks called **chunks**, which may also be compressed. The reader may need
+the entire chunk to recover your selected coordinates.
 
 Supported chunk filters include:
 
@@ -195,9 +210,9 @@ Unsupported custom filters are rejected rather than decoded incorrectly.
 Quick checklist
 ---------------
 
-For safe remote streaming, the remote file should:
+For the embedded-index example above, the remote file must:
 
-- be HDF5/CNDB/SW
+- be an HDF5-based file, such as CNDB or binary SpaceWalk (SWB), not plain-text NDB
 - be hosted by an HTTP endpoint that returns ``206 Partial Content`` to Range
   requests
 - contain ``/_index`` and ``_index_offset``
@@ -205,9 +220,25 @@ For safe remote streaming, the remote file should:
 - use contiguous uncompressed frames, or supported chunked/gzip filter
   pipelines
 
-Inspect a URL before opening it:
+Other workflows can use a compatible separate index instead of an embedded
+one; see :doc:`/Reference/cndb_stream`.
+
+To inspect a URL before opening it, run these commands from the cloned
+repository folder, replacing ``URL`` with your file's address:
 
 .. code-block:: bash
 
    python scripts/inspect_structural_file.py --url URL
    python scripts/inspect_structural_file.py --url URL --json
+
+Credits and related references
+------------------------------
+
+This workflow builds on Jim Robinson's ``hdf5-indexer`` and
+``hdf5-indexed-reader`` projects and ``pyfive`` by Jonathan J. Helmus and the
+Pyfive Development Team and contributors. We also acknowledge the Zarr,
+h5py, HDF5, NumPy, and Python communities. The
+:doc:`software credits </Developer/structural_file_io_credits>` explain what
+each contributes. When reporting results, follow the
+:doc:`citation guide </Reference/citing>` and credit the data producers listed
+in the trajectory's accession record.

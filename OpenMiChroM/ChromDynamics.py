@@ -1258,39 +1258,55 @@ class MiChroM:
         R"""
         Add an additional force after the system has already been initialized.
 
+        The new force receives the bonded exclusions and nonperiodic cutoff
+        configuration used during initial creation. The callback must register
+        exactly one new force and must not edit existing force objects in place.
+
         Args:
 
-            forceFunciton (function, required):
+            forceFunction (function, required):
                 Force function to be added. Example: addSphericalConfinementLJ
             **args (collection of arguments, required):
                 Arguments of the function to add the force. Consult respective documentation.
         """
         
+        if not getattr(self, "contexted", False):
+            raise ValueError("Create the simulation before adding an additional force.")
+
         # warning for user defined force function
         if not isinstance(forceFunction, types.MethodType):
             warnings.warn("Using user defined force function. Make sure to include the new force object in the MiChroM.forceDict dictionary.")
 
-        #store old forcedict keys
-        oldForceDictKeys = list(self.forceDict.keys())
-        
-        # call the function --  
-        # the force name is added to the forceDict but not yet added to the system
-        forceFunction(*args, **kwargs)
-
-        # find the new forceDict name
-        newKeys = list(set(oldForceDictKeys)^set(self.forceDict.keys()))
-        
+        oldForces = self.forceDict.copy()
+        oldForceDictKeys = list(oldForces)
+        oldBonds = list(self.bondsForException)
         try:
-            newForceDictKey = newKeys.pop()
-        except:
-            newForceDictKey = None
-        finally:
-            if newForceDictKey is None:
+            # The callback registers one new object, not an existing force's replacement.
+            forceFunction(*args, **kwargs)
+            newKeys = set(self.forceDict) - set(oldForces)
+            if not newKeys:
                 raise ValueError("No new force in MiChroM.forceDict! The new force is either already present or was not added properly to the force dictionary.")
-            if newKeys:
+            if len(newKeys) != 1:
                 raise ValueError("Force function added multiple new forces in MiChroM! Please break down the function so each force is added separately.")
+            if any(self.forceDict.get(name) is not force for name, force in oldForces.items()):
+                raise ValueError("An additional force callback must not remove or replace existing forces.")
+            newForceDictKey = newKeys.pop()
+            if any(self.forceDict[newForceDictKey].this == force.this for force in oldForces.values()):
+                raise ValueError("The additional force must be a new force object, not an alias.")
+        except Exception:
+            # Restore registrations, not arbitrary in-place edits made by a user callback.
+            self.forceDict.clear()
+            self.forceDict.update(oldForces)
+            self.bondsForException[:] = oldBonds
+            raise
         
         force = self.forceDict[newForceDictKey]
+
+        self._configureNonbondedForce(force)
+        if self.bondsForException != oldBonds:
+            # A late bond force also excludes its bonds from existing nonbonded forces.
+            for existing in oldForces.values():
+                self._configureNonbondedForce(existing, set_method=False)
 
         # The active integrator reads f0 as the noise amplitude. A newly
         # created force defaults to group zero and must not enter that group.
@@ -1317,6 +1333,24 @@ class MiChroM:
         self.context.reinitialize(preserveState=True) 
         
         assert self._isForceDictEqualSystemForces(), 'Forces in forceDict should be the same as in the system!'
+
+
+    def _configureNonbondedForce(self, force, *, set_method=True):
+        """Apply the same bonded exclusions to initial and subsequently added forces."""
+        exceptions = {tuple(sorted((int(i), int(j)))) for i, j in self.bondsForException}
+        if hasattr(force, "addException"):
+            for i, j in sorted(exceptions):
+                force.addException(i, j, 0.0, 0.0, 0.0, True)
+        elif hasattr(force, "addExclusion"):
+            existing = {
+                tuple(sorted(map(int, force.getExclusionParticles(index))))
+                for index in range(force.getNumExclusions())
+            }
+            for i, j in sorted(exceptions - existing):
+                force.addExclusion(i, j)
+
+        if set_method and hasattr(force, "CutoffNonPeriodic") and hasattr(force, "CutoffPeriodic"):
+            force.setNonbondedMethod(force.CutoffNonPeriodic)
 
 
     def _loadParticles(self):
@@ -1353,25 +1387,8 @@ class MiChroM:
 
         self._loadParticles()
 
-        exceptions = self.bondsForException
-        if exceptions:
-            # Ensure each bond is a tuple with sorted indices to avoid duplicates like (i, j) and (j, i)
-            exceptions = [tuple(sorted(bond)) for bond in exceptions]
-            # Remove duplicate bonds by converting the list to a set, then back to a list
-            exceptions = list(set(exceptions))
-
         for forceName, force in self.forceDict.items():
-            if hasattr(force, "addException"):
-                #print(f"Adding exceptions for '{forceName}' force")
-                for pair in exceptions:
-                    force.addException(int(pair[0]), int(pair[1]), 0.0, 0.0, 0.0, True)
-            elif hasattr(force, "addExclusion"):
-                #print(f"Adding exclusions for '{forceName}' force")
-                for pair in exceptions:
-                    force.addExclusion(int(pair[0]), int(pair[1]))
-
-            if hasattr(force, "CutoffNonPeriodic") and hasattr(force, "CutoffPeriodic"):
-                force.setNonbondedMethod(force.CutoffNonPeriodic)
+            self._configureNonbondedForce(force)
 
             self.system.addForce(force)
             if show_output:

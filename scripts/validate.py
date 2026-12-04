@@ -24,6 +24,22 @@ def run_stage(name: str, command: list[str], *, cwd: Path = REPO_ROOT, env=None)
     print(f"PASS: {name}", flush=True)
 
 
+def installed_cli_command(install: Path, name: str, *, windows: bool | None = None) -> list[str]:
+    """Locate pip --target console scripts without treating Windows launchers as Python."""
+    windows = os.name == "nt" if windows is None else windows
+    if windows:
+        # pip installation schemes can place target scripts in either directory.
+        candidates = [install / directory / f"{name}.exe" for directory in ("Scripts", "bin")]
+        for candidate in candidates:
+            if candidate.is_file():
+                return [str(candidate)]
+    else:
+        candidates = [install / "bin" / name]
+        if candidates[0].is_file():
+            return [sys.executable, str(candidates[0])]
+    raise SystemExit(f"FAILED: installed wheel is missing {name} CLI; checked: {candidates}")
+
+
 def package_smoke(temporary: Path) -> None:
     dist = temporary / "dist"
     install = temporary / "wheel-install"
@@ -85,13 +101,11 @@ def package_smoke(temporary: Path) -> None:
     )
     smoke_env = {**os.environ, "PYTHONPATH": str(install)}
     run_stage("installed-wheel public imports", [sys.executable, "-c", smoke], cwd=temporary, env=smoke_env)
-    converter_cli = install / "bin" / "openmichrom-convert"
-    if not converter_cli.is_file():
-        raise SystemExit(f"FAILED: installed wheel is missing converter CLI: {converter_cli}")
+    converter_cli = installed_cli_command(install, "openmichrom-convert")
     example = REPO_ROOT / "tests/fixtures/test_0_step20000.ndb"
     run_stage(
         "installed-wheel converter CLI",
-        [sys.executable, str(converter_cli), str(example), "classic.cndb"],
+        [*converter_cli, str(example), "classic.cndb"],
         cwd=temporary,
         env=smoke_env,
     )
@@ -150,16 +164,14 @@ with CndbTools.open("endian.cndb") as reader:
         "installed-wheel training, active force and byte-order checks",
         [sys.executable, "-c", science_smoke], cwd=temporary, env=smoke_env,
     )
-    selftest_cli = install / "bin" / "openmichrom-test"
-    if not selftest_cli.is_file():
-        raise SystemExit(f"FAILED: installed wheel is missing integrated-test CLI: {selftest_cli}")
+    selftest_cli = installed_cli_command(install, "openmichrom-test")
     run_stage(
         "installed-wheel integrated checks (all groups)",
         [sys.executable, "-m", "OpenMiChroM.test"], cwd=temporary, env=smoke_env,
     )
     run_stage(
         "installed-wheel test selection CLI",
-        [sys.executable, str(selftest_cli), "--only", "cndb", "--only", "converters"],
+        [*selftest_cli, "--only", "cndb", "--only", "converters"],
         cwd=temporary, env=smoke_env,
     )
 
