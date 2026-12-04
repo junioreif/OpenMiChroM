@@ -30,6 +30,7 @@ from OpenMiChroM._cndb_stream.version import validate_format_metadata
 from OpenMiChroM._pdb_fields import validate_pdb_fields
 from OpenMiChroM.Converters import (
     _chain_local_indices, _chain_to_chromosome, _chromosome_to_chain,
+    _parse_gro as _parse_annotated_gro,
     _parse_pdb as _parse_annotated_pdb,
 )
 
@@ -251,62 +252,21 @@ def _read_pdb(path: Path) -> StructureTrajectory:
 
 
 def _read_gro(path: Path) -> StructureTrajectory:
-    """Read one or more concatenated GROMACS GRO coordinate frames."""
-
-    frames: "OrderedDict[str, np.ndarray]" = OrderedDict()
-    types: list[str] = []
-    title = path.stem
-
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        while True:
-            title_line = handle.readline()
-            if not title_line:
-                break
-            if not title_line.strip():
-                continue
-            if not frames:
-                title = title_line.strip()
-
-            count_line = handle.readline()
-            try:
-                atom_count = int(count_line.strip())
-            except ValueError as exc:
-                raise ValueError(f"Invalid GRO atom count in {path}: {count_line.rstrip()}") from exc
-
-            coords: list[list[float]] = []
-            frame_types: list[str] = []
-            for atom_index in range(atom_count):
-                atom_line = handle.readline()
-                if not atom_line:
-                    raise ValueError(
-                        f"Unexpected end of GRO file {path} while reading atom {atom_index + 1}."
-                    )
-                atom = _parse_gro_atom_line(atom_line)
-                coords.append([atom["x"], atom["y"], atom["z"]])
-                frame_types.append(RESIDUE_TO_TYPE.get(atom["residue"], "UN"))
-
-            box_line = handle.readline()
-            if not box_line:
-                raise ValueError(f"GRO frame in {path} is missing its box-vector line.")
-
-            frame = np.asarray(coords, dtype=np.float32)
-            if frames and frame.shape != next(iter(frames.values())).shape:
-                raise ValueError(
-                    f"Inconsistent GRO atom count in {path}: frame {len(frames) + 1} "
-                    f"has {frame.shape[0]} atoms."
-                )
-            frames[str(len(frames) + 1)] = frame
-            if not types:
-                types = frame_types
-
-    if not frames:
-        raise ValueError(f"No coordinate frames were found in GRO file {path}.")
-    n_beads = next(iter(frames.values())).shape[0]
+    # Selections must retain the same legacy atom codes, chain boundaries and
+    # per-frame identity validation as the public gro_to_ndb converter.
+    data = _parse_annotated_gro(
+        path, resolution=50_000, genomic_start=1, chromosome=None,
+        sigma=0.0, scale=1.0, types=None, loops=None,
+    )
     return StructureTrajectory(
-        frames=frames,
-        types=types or ["UN"] * n_beads,
-        genomic_positions=_default_genomic_positions(n_beads),
-        title=title,
+        frames=OrderedDict((str(frame), coords) for frame, coords in zip(data.frame_ids, data.coordinates)),
+        types=data.types,
+        genomic_positions=data.genomic_intervals,
+        title=data.metadata.get("title", path.stem),
+        chain_ids=data.chain_ids,
+        chain_indices=data.chain_indices,
+        sigma=data.sigma,
+        loops=data.loops,
     )
 
 

@@ -5,7 +5,7 @@ Testing an installation
 Quick checks included in the package
 ------------------------------------
 
-After installing the 2.0 candidate as described in :doc:`install`, run from
+After installing OpenMiChroM 2.0 as described in :doc:`install`, run from
 any directory:
 
 .. code-block:: bash
@@ -40,8 +40,7 @@ They fail if the requested backend is unavailable rather than silently using
 the CPU. These built-in checks are small installation smoke tests. They do
 not execute the full regression suite or notebooks, and they do not establish
 simulation convergence or production-quality fitted parameters. The command
-is available in ``prep-2.0`` and will enter the published package with 2.0;
-older PyPI releases do not contain it.
+is included in the 2.0 source version; older PyPI releases do not contain it.
 
 Developer validation from the repository
 ----------------------------------------
@@ -51,7 +50,9 @@ candidate. Pip's ``--upgrade`` can retain an already installed package when
 the branch archive reports the same version. Keep the package version,
 Sphinx release and Conda recipe version synchronized.
 
-The repository records the integration environment in ``environment.yml``.
+The repository records the Python 3.11 tutorial/documentation environment in
+``environment.yml``. This environment includes patched notebook dependencies;
+the smaller runtime package continues to support Python 3.10 and newer.
 From a fresh clone, create it and install OpenMiChroM in editable mode with:
 
 .. code-block:: bash
@@ -93,8 +94,8 @@ change. CI checks intermediate file versions too, so adding a large trajectory
 and deleting it in the next commit does not bypass the check. The cumulative
 limit for newly introduced file contents is 32 MiB.
 
-Numerical changes in the 2.0 candidate
---------------------------------------
+Numerical changes in OpenMiChroM 2.0
+------------------------------------
 
 * Training now accumulates the contact map of the current frame, including the
   first one. Previously a one-frame IC training run could accumulate a zero
@@ -125,12 +126,31 @@ Numerical changes in the 2.0 candidate
   never replaced with zeros. The reduced MiChroM optimization notebook now
   explicitly skips unidentifiable updates instead of saving finite but
   enormous coefficients from two-frame covariance estimates.
-* Type and IC covariance inversion now excludes modes below a numerical
-  tolerance based on the underlying moment scale, avoiding inversion of
-  cancellation noise. The optional ``require_full_rank=True`` check rejects
+* Type, IC and full-training covariance use centered online accumulation for
+  newly sampled frames. Imported raw first/second moments use a conservative
+  tolerance that includes their sample-count-dependent accumulation error;
+  precision already lost in archived raw sums cannot be recovered. The
+  optional ``require_full_rank=True`` check rejects
   insufficient sampling or rank before updating parameters. The production
   tutorial enables it; informative covariance is necessary, not sufficient,
   for a converged fit. Refit coefficients affected by near-singular covariance.
+  Centered accumulation retains an additional covariance-sized matrix in
+  memory; allow for this when choosing the fitted parameter set.
+* Adam rejects empty sampling and non-finite weights, gradients, or updates
+  before advancing its iteration or storing optimizer moments.
+  Checkpoint files are staged before publication. If an interrupted write
+  leaves ``.checkpoint-in-progress``, loading or saving fails explicitly
+  instead of mixing optimizer generations. Restore a complete checkpoint or
+  start with a new storage directory; do not simply delete the marker and
+  continue from potentially mismatched files. This is not a durable,
+  multi-file filesystem transaction.
+* Nonbonded forces added with ``addAdditionalForce`` now receive the same
+  bonded exclusions and cutoff configuration as forces added before simulation
+  creation. Rerun simulations that used the previous late-addition behavior;
+  their forces and energies can differ.
+* GRO conversion uses the same topology/type parser with and without frame
+  selection. Text conversions protect existing destinations, including
+  dangling symbolic links and concurrent creation, unless overwrite is explicit.
 * The MiChroM optimization tutorial now fits the same normalized probability
   target it displays, rather than passing raw counts to the optimizer.
   Its missing-as-zero and upper-triangle row-maximum normalization convention
@@ -174,6 +194,7 @@ running a notebook:
    import os
    os.environ["OPENMICHROM_TUTORIAL_MODE"] = "fast"
    os.environ["OPENMICHROM_TUTORIAL_PLATFORM"] = "CPU"
+   os.environ["OPENMM_CPU_THREADS"] = "1"
 
 The :doc:`DT40 annealing tutorial </Tutorials/Tutorial_DT40_Annealing_50kb>`
 defaults to 2,600 steps on CPU. To compare longer trajectories from the same
@@ -184,7 +205,7 @@ reports peaks separately for the new trajectory and the archived 15-minute
 structure. The archived coordinates yield periods of 0.32 and 3.67 Mb with
 the notebook's Fourier analysis. These are a check on the bundled reference,
 not expected values for an individual annealing trajectory. The `notebook and its five input files
-<https://github.com/junioreif/OpenMiChroM/tree/prep-2.0/Tutorials/DT40_Annealing_50kb>`_
+<https://github.com/junioreif/OpenMiChroM/tree/main/Tutorials/DT40_Annealing_50kb>`_
 are included in the clone; no additional download is needed.
 
 To run the full DT40 schedule from a **straight chain** on an OpenCL GPU,
@@ -211,7 +232,7 @@ peaks of the archived structure. The
 :download:`example spectra (CSV) <../../../Tutorials/DT40_Annealing_50kb/example_results/slow_spectrum.csv>`
 give spatial frequency in cycles per Mb and both Fourier amplitudes.
 These values describe one historically measured trajectory, not a new
-production run of the 2.0 candidate or a convergence test. Its 800-row IC
+production run of OpenMiChroM 2.0 or a convergence test. Its 800-row IC
 input gives exactly the same 733 active coefficients (separations 3 through
 735) under both table implementations.
 

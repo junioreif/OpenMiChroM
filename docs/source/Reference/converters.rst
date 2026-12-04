@@ -9,6 +9,13 @@ return the output path, validate the complete input before publishing the
 result, and do not replace an existing file unless ``overwrite=True`` is
 requested explicitly.
 
+Text outputs are staged before publication. Each file is published atomically;
+``overwrite=False`` also protects against a destination created concurrently.
+A main file and a ``.loops`` sidecar are not a single filesystem transaction:
+if publication stops partway through, already published files are retained
+and identified in the error. Existing research files are never removed to
+roll back a partial conversion.
+
 Supported routes
 ================
 
@@ -73,7 +80,7 @@ converter supports bead-window exports: it retains selected bead annotations,
 intervals and sigma, and remaps loops with both endpoints inside the window.
 It does not preserve arbitrary header fields such as genome assembly.
 
-Selection options such as ``frames=[1]`` preserve PDB chain and chromatin-type
+Selection options such as ``frames=[1]`` preserve PDB and GRO chain and chromatin-type
 annotations written by OpenMiChroM. Duplicate model IDs and inconsistent
 per-frame topology are rejected instead of silently dropping or relabeling data.
 
@@ -145,9 +152,8 @@ Provenance
 ==========
 
 The supported route inventory and historical format behavior were informed by
-the `NDB-Converters repository <https://github.com/mellofariam/NDB-Converters>`_,
-developed by Matheus Mello, Vinicius Contessoto, and Antonio B. Oliveira
-Junior.  That repository does not declare a software license.  OpenMiChroM's
+the `NDB-Converters repository <https://github.com/mellofariam/NDB-Converters>`_.
+That repository does not declare a software license. OpenMiChroM's
 implementation is therefore a new library implementation; no source files
 from that repository are copied into this package.
 

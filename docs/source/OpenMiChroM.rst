@@ -94,9 +94,12 @@ The full 139 GB CNDB file is not downloaded. The embedded index is read once and
 can be cached locally. Contiguous bead ranges are fetched with exact HTTP Range
 requests. Sparse selections are grouped into ranges; the reader can fall back
 to the enclosing range when there would be too many separate requests. Remote type dictionaries are populated when the
-selected index contains type metadata. The embedded HDF5 metadata reader includes
-MIT-licensed vendored components from ``hdf5-indexed-reader``/``pyfive`` under
-``OpenMiChroM/_cndb_stream/_vendor``.
+selected index contains type metadata. The embedded HDF5 metadata reader adapts
+``pyfive`` (BSD-3-Clause), including Zarr-derived selection code (MIT). The
+index follows Jim Robinson's ``hdf5-indexer`` convention, also used by
+``hdf5-indexed-reader``. See
+:doc:`software credits </Developer/structural_file_io_credits>` for the
+developers, upstream projects, and bundled license notices.
 
 See :doc:`Reference/cndb_stream` for format-version compatibility, caching,
 resource cleanup, and deterministic testing details. See also the tutorials on

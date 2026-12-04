@@ -35,6 +35,9 @@ setup(
         "OpenMiChroM._cndb_stream": ["py.typed"],
         "OpenMiChroM._cndb_stream._vendor": ["README.md"],
         "OpenMiChroM._cndb_stream._vendor.hdf5_indexed_reader": ["LICENSE"],
+        "OpenMiChroM._cndb_stream._vendor.hdf5_indexed_reader.pyfive": [
+            "LICENSE.txt", "LICENSE-ZARR.txt",
+        ],
     },
     python_requires=">=3.10",
     install_requires=['openmm', 'numpy', 'scipy', 'scikit-learn', 'h5py', 'pandas'],
