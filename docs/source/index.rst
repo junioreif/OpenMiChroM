@@ -1,6 +1,8 @@
 OpenMiChroM
 ===========
 
+`GitHub repository <https://github.com/junioreif/OpenMiChroM>`_
+
 Simulate chromosome dynamics, analyze chromosome structures, and work with
 CNDB trajectories stored on your computer or available online, using Python
 and OpenMM. For supported online files, you can read selected frames without
