@@ -19,6 +19,7 @@ analyzing chromosome structures. It implements the MiChroM (Minimal Chromatin
 Model) energy function using `OpenMM <https://openmm.org/>`_ and runs on CPUs
 and GPUs.
 
+<<<<<<< HEAD
 Installation
 ============
 
@@ -29,6 +30,9 @@ Installation
 This installs the published version from PyPI. See the
 `installation guide <https://open-michrom.readthedocs.io/en/latest/GettingStarted/install.html>`_
 for requirements and platform-specific setup.
+=======
+O OpenMiChroM também é mantido por falantes de português (BR).
+>>>>>>> f29bed9 (README correction)
 
 Overview
 ========
