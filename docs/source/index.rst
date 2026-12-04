@@ -1,3 +1,5 @@
+`GitHub repository <https://github.com/junioreif/OpenMiChroM>`_
+
 .. toctree::
    :maxdepth: 2
    :caption: Getting Started
