@@ -1,4 +1,5 @@
 """Independent covariance accumulation and invalid Adam update regressions."""
+import random
 from pathlib import Path
 
 import numpy as np
@@ -109,6 +110,87 @@ def adam(tmp_path):
     trainer = AdamTraining(update_storagePath=tmp_path / "adam", updateNeeded=True)
     trainer.getHiCexp(target, norm=False)
     return trainer, table
+
+
+@pytest.mark.parametrize("method", ["classic", "qh"])
+def test_adam_fixed_and_filtered_pairs_ignore_old_momentum(tmp_path, method):
+    trainer, table = adam(tmp_path)
+    trainer.method = method
+    trainer.probCalc(XYZ)
+    trainer.getLamb(table)
+    assert trainer.m_dw[0, 3] and trainer.m_dw[0, 1]
+
+    # Resume with a new neighbor cutoff and freeze the (3, 0) interaction.
+    trainer = AdamTraining(update_storagePath=trainer.adamStorage, updateNeeded=True, method=method)
+    trainer.getHiCexp(tmp_path / "target.npy", norm=False, neighbors=1)
+    trainer.probCalc(XYZ)
+    weights = trainer.getLamb(table, fixedPoints=[(np.int64(3), 0)]).values
+    frozen = np.eye(4, dtype=bool) | np.eye(4, k=1, dtype=bool) | np.eye(4, k=-1, dtype=bool)
+    frozen[3, 0] = frozen[0, 3] = True
+    np.testing.assert_array_equal(weights[frozen], -0.2)
+    np.testing.assert_array_equal(weights, weights.T)
+    assert np.all(weights[~frozen] != -0.2)
+    restored = AdamTraining(update_storagePath=trainer.adamStorage, updateNeeded=True)
+    for state in (trainer, restored):
+        np.testing.assert_array_equal(state.m_dw[frozen], 0)
+        np.testing.assert_array_equal(state.v_dw[frozen], 0)
+    # Fixed interactions are still measured, but never fitted.
+    trainer.reset_Pi()
+    trainer.probCalc(XYZ)
+    np.testing.assert_array_equal(trainer.getLamb(table).values[frozen], -0.2)
+    assert trainer.phi_sim[0, 3] == trainer.Pi[0, 3] > 0
+    assert trainer.phi_sim[0, 1] == 0
+
+
+@pytest.mark.parametrize("mode", ["IC", "types"])
+@pytest.mark.parametrize("invalid", ["smaller", "larger", "nan", "coefficient", "damp"])
+def test_custom_rejects_invalid_fit_before_diagnostics(tmp_path, monkeypatch, mode, invalid):
+    monkeypatch.chdir(tmp_path)
+    trainer = custom(tmp_path)
+    for spacing in (0.6, 1.0):
+        getattr(trainer, f"prob_calculation_{mode}")(XYZ * spacing)
+    size = {"smaller": 3, "larger": 5}.get(invalid, 4)
+    target = np.full((size, size), 0.5)
+    if invalid == "nan":
+        target[0, 3] = np.nan
+    if invalid == "coefficient":
+        if mode == "IC":
+            np.savetxt(trainer.IClist, [np.inf])
+        else:
+            trainer.lambdas_old[0, 0] = np.inf
+    np.save("map.npy", target)
+    with pytest.raises(ValueError, match="finite|sequence"):
+        getattr(trainer, f"get_lambdas_{mode}")("map.npy", damp=np.nan if invalid == "damp" else 1e-6)
+    assert not hasattr(trainer, "lambdas_new")
+    assert not (tmp_path / f"tolerance_and_pearson_{mode}").exists()
+
+
+def test_pearson_is_read_only_and_preserves_rng(tmp_path):
+    trainer = custom(tmp_path)
+    trainer.prob_calculation_IC(XYZ)
+    target = np.full((4, 4), 0.5)
+    target[0, 3] = target[3, 0] = 0.0009
+    np.save(tmp_path / "map.npy", target)
+    trainer.get_HiC_exp(tmp_path / "map.npy")
+    before = trainer.expHiC.copy()
+    state = random.getstate()
+    assert np.isfinite(trainer.get_Pearson())
+    np.testing.assert_array_equal(trainer.expHiC, before)
+    assert random.getstate() == state
+
+
+@pytest.mark.parametrize("first, other", [("types", "IC"), ("IC", "types")])
+def test_custom_rejects_mixed_observables_before_mutation(tmp_path, first, other):
+    trainer = custom(tmp_path)
+    getattr(trainer, f"prob_calculation_{first}")(XYZ)
+    original = trainer.P.copy()
+    with pytest.raises(ValueError, match="separate"):
+        getattr(trainer, f"prob_calculation_{other}")(XYZ * 2)
+    with pytest.raises(ValueError, match="separate"):
+        getattr(trainer, f"get_lambdas_{other}")(tmp_path / "not_read.npy")
+    assert trainer.Nframes == 1
+    np.testing.assert_array_equal(trainer.Pold, original)
+    np.testing.assert_array_equal(trainer.P, original)
 
 
 @pytest.mark.parametrize("invalid", ["zero_frames", "nan_contacts", "inf_weights", "nan_target"])

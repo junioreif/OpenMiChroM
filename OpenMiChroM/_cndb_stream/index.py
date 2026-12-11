@@ -13,7 +13,7 @@ import numpy as np
 
 from .filters import hdf5_filter_pipeline_supported
 from .exceptions import CNDBIndexError
-from .utils import json_safe_value, sort_frame_ids, sort_trajectory_names
+from .utils import is_frame_id, json_safe_value, sort_frame_ids, sort_trajectory_names
 from .version import metadata_from_attrs
 
 INDEX_VERSION = "0.1"
@@ -144,16 +144,11 @@ def _build_nested_index(
 def _is_simple_frame_dataset(name: str, obj: h5py.Dataset | h5py.Group) -> bool:
     if not isinstance(obj, h5py.Dataset):
         return False
-    if not _is_frame_id(name):
+    if not is_frame_id(name):
         return False
     if len(obj.shape) != 2 or int(obj.shape[1]) != 3:
         raise CNDBIndexError(f"Coordinate frame {obj.name} has shape {obj.shape}; expected (n_beads, 3).")
     return True
-
-
-def _is_frame_id(name: str) -> bool:
-    text = str(name)
-    return text.isdigit() or (text.startswith("t_") and text[2:].isdigit())
 
 
 def _is_nested_trajectory_group(obj: h5py.Dataset | h5py.Group) -> bool:

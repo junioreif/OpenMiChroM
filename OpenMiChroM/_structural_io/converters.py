@@ -24,12 +24,13 @@ from OpenMiChroM._cndb_stream.embedded_writer import (
     initialize_cndb_header,
     write_embedded_index,
 )
-from OpenMiChroM._cndb_stream.utils import sort_frame_ids
+from OpenMiChroM._cndb_stream.utils import is_frame_id
 from OpenMiChroM._cndb_stream.index import _file_format_metadata
 from OpenMiChroM._cndb_stream.version import validate_format_metadata
 from OpenMiChroM._pdb_fields import validate_pdb_fields
 from OpenMiChroM.Converters import (
     _chain_local_indices, _chain_to_chromosome, _chromosome_to_chain,
+    _cndb_frame_names, _cndb_type_label, _decode_text,
     _parse_gro as _parse_annotated_gro,
     _parse_pdb as _parse_annotated_pdb,
 )
@@ -57,15 +58,6 @@ RESIDUE_TO_TYPE = {
     "LEU": "B4",
     "ASN": "NA",
     "GLY": "UN",
-}
-NUMERIC_TYPE_TO_LABEL = {
-    0: "A1",
-    1: "A2",
-    2: "B1",
-    3: "B2",
-    4: "B3",
-    5: "B4",
-    6: "NA",
 }
 
 
@@ -224,7 +216,7 @@ def _read_ndb(path: Path) -> StructureTrajectory:
     genomic_positions = reader.genomic_positions
     return StructureTrajectory(
         frames=frames,
-        types=[_normalize_type_label(value) for value in reader.types],
+        types=reader.types,
         genomic_positions=genomic_positions,
         title=path.stem,
         chain_ids=reader.chain_ids,
@@ -372,7 +364,7 @@ def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
     """Plan and budget the selected arrays before reading coordinate payloads."""
     with h5py.File(path, "r") as h5:
         validate_format_metadata(_file_format_metadata(h5), source=str(path))
-        simple_frames = _root_frame_ids(h5)
+        simple_frames = _cndb_frame_names(h5)
         if simple_frames:
             group, spatial, frame_ids, title = h5, h5, simple_frames, path.stem
         else:
@@ -382,11 +374,14 @@ def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
             selected = _select_trajectory(trajectory_names, trajectory)
             group = h5[selected]
             spatial = group["spatial_position"]
-            frame_ids = _group_frame_ids(spatial)
+            frame_ids = _cndb_frame_names(spatial)
             title = selected
         if not frame_ids or len({_model_number(key) for key in frame_ids}) != len(frame_ids):
             raise ValueError("HDF5 coordinate models must have unique numeric identifiers.")
-        n_beads = spatial[frame_ids[0]].shape[0]
+        first_shape = spatial[frame_ids[0]].shape
+        if not first_shape or len(first_shape) != 2:
+            raise ValueError(f"Invalid coordinate shape in HDF5 frame {frame_ids[0]!r}.")
+        n_beads = first_shape[0]
         for frame_id in frame_ids:
             dataset = spatial[frame_id]
             if dataset.shape != (n_beads, 3) or dataset.dtype.kind not in "fiu":
@@ -449,7 +444,7 @@ def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
             metadata_bytes += 2 * count
             types = ["UN"] * count
         else:
-            types = [_normalize_type_label(v) for v in types_raw]
+            types = [_cndb_type_label(v) for v in types_raw]
         genomic = None
         for name in ("_ndb_genomic_intervals", "genomic_position"):
             if name in group:
@@ -468,7 +463,7 @@ def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
             genomic[:, 1] += 49_999
             metadata_bytes += genomic.nbytes
         chain_raw = read_beads("_ndb_chain_ids")
-        chains = [_normalize_type_label(v) for v in chain_raw] if chain_raw is not None else None
+        chains = [_decode_text(v) for v in chain_raw] if chain_raw is not None else None
         indices = read_beads("_ndb_chain_indices")
         sigma = read_beads("_ndb_sigma")
         loops = None
@@ -706,7 +701,7 @@ def _normalize_frame_selection(
 
     normalized: list[str] = []
     for value in raw_values:
-        if not _is_frame_id(value):
+        if not is_frame_id(value):
             raise ValueError(f"Invalid frame identifier: {value!r}.")
         frame_id = available_by_model.get(str(_model_number(str(value))))
         if frame_id is None:
@@ -839,32 +834,6 @@ def _is_url(value: str) -> bool:
     return parsed.scheme in {"http", "https", "ftp"}
 
 
-def _root_frame_ids(h5: h5py.File) -> list[str]:
-    return sort_frame_ids(
-        [
-            name
-            for name, obj in h5.items()
-            if isinstance(obj, h5py.Dataset)
-            and _is_frame_id(name)
-            and len(obj.shape) == 2
-            and int(obj.shape[1]) == 3
-        ]
-    )
-
-
-def _group_frame_ids(group: h5py.Group) -> list[str]:
-    return sort_frame_ids(
-        [
-            name
-            for name, obj in group.items()
-            if isinstance(obj, h5py.Dataset)
-            and _is_frame_id(name)
-            and len(obj.shape) == 2
-            and int(obj.shape[1]) == 3
-        ]
-    )
-
-
 def _nested_trajectory_names(h5: h5py.File) -> list[str]:
     return sorted(
         name
@@ -885,11 +854,6 @@ def _select_trajectory(names: list[str], trajectory: str | None) -> str:
     raise ValueError(f"Multiple trajectories are available; specify trajectory=. Available: {names}")
 
 
-def _is_frame_id(value: str) -> bool:
-    text = str(value)
-    return text.isdigit() or (text.startswith("t_") and text[2:].isdigit())
-
-
 def _numeric_frame_name(frame_id: str) -> str:
     text = str(frame_id)
     if text.startswith("t_") and text[2:].isdigit():
@@ -906,23 +870,6 @@ def _model_number(frame_id: str) -> int:
     if text.isdigit():
         return int(text)
     return 1
-
-
-def _read_types_dataset(dataset: h5py.Dataset) -> list[str]:
-    values = np.asarray(dataset[()]).reshape(-1)
-    return [_normalize_type_label(value) for value in values]
-
-
-def _normalize_type_label(value: Any) -> str:
-    if isinstance(value, bytes):
-        return value.decode("utf-8")
-    if isinstance(value, np.bytes_):
-        return bytes(value).decode("utf-8")
-    if isinstance(value, np.integer):
-        return NUMERIC_TYPE_TO_LABEL.get(int(value), "UN")
-    if isinstance(value, (int, np.int64, np.int32)):
-        return NUMERIC_TYPE_TO_LABEL.get(int(value), "UN")
-    return str(value)
 
 
 def _default_genomic_positions(n_beads: int) -> np.ndarray:

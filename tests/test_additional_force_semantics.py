@@ -43,6 +43,108 @@ def exclusions(force):
     return {tuple(sorted(force.getExclusionParticles(i))) for i in range(force.getNumExclusions())}
 
 
+@pytest.mark.parametrize("factory", [
+    "addFlatBottomHarmonic", "addCylindricalConfinement", "addSphericalConfinementLJ",
+])
+def test_confinement_has_finite_force_at_the_center(tmp_path, factory):
+    sim = MiChroM(verbose=False)
+    sim.setup(platform="CPU")
+    sim.saveFolder(tmp_path)
+    sim.loadStructure([[-1, 0, 0], [0, 0, 0], [1, 0, 0]])
+    getattr(sim, factory)()
+    sim.createSimulation()
+    energy, forces = physical_state(sim)
+    assert np.isfinite(energy) and np.isfinite(forces).all()
+    np.testing.assert_array_equal(forces[1], 0)
+    sim.run(1, report=False)
+    assert np.isfinite(sim.getPositions()).all()
+
+
+@pytest.mark.parametrize("factory", ["addIdealChromosome", "addMultiChainIC"])
+def test_analytic_ic_without_bond_exclusions(tmp_path, factory):
+    sim = system(tmp_path)
+    # The only interacting pair is (0,3); d=1 must not contribute 0/log(1).
+    sim.setPositions([[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]])
+    getattr(sim, factory)()
+    sim.createSimulation()
+    energy, forces = physical_state(sim)
+    gamma = -0.030 / np.log(3) - 0.351 / 3 - 3.727 / 9
+    assert energy == pytest.approx(gamma * 0.5 * (1 + np.tanh(3.22 * 0.78)))
+    assert np.isfinite(forces).all()
+    np.testing.assert_allclose(forces[1:3], 0, atol=1e-7)
+
+
+@pytest.mark.parametrize("factory", ["addIdealChromosome", "addMultiChainIC"])
+def test_analytic_ic_rejects_singular_separation(tmp_path, factory):
+    sim = system(tmp_path)
+    with pytest.raises(ValueError, match="dinit"):
+        getattr(sim, factory)(dinit=1)
+
+
+def test_late_passive_force_energy_is_not_counted_twice(tmp_path):
+    sim = system(tmp_path)
+    sim.addHarmonicBonds()
+    sim.createSimulation()
+    sim.addAdditionalForce(sim.addFlatBottomHarmonic, nRad=0.1, kR=2)
+    energies = sim.getForces()["Values"]
+    assert energies["HarmonicBond"] == pytest.approx(3 * 15 * 0.1**2)
+    assert energies["FlatBottomHarmonic"] == pytest.approx(2 * (1.55**2 + 0.45**2))
+    assert energies.iloc[:-1].sum() == pytest.approx(energies.iloc[-1])
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_multi_chain_ic_reports_each_chain_energy_once(tmp_path, late):
+    sim = MiChroM(verbose=False)
+    sim.setup(platform="CPU")
+    sim.saveFolder(tmp_path)
+    square = np.array([[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]])
+    sim.loadStructure(np.vstack((square, square * 1.5 + 5)))
+    sim.setChains([(0, 3, False), (4, 7, False)])
+    sim.addMultiChainIC(chainIndex=0)
+    if late:
+        sim.createSimulation()
+        sim.addAdditionalForce(sim.addMultiChainIC, chainIndex=1)
+    else:
+        sim.addMultiChainIC(chainIndex=1)
+        sim.createSimulation()
+    assert sim.forceDict["IdealChromosomeChain0"].getForceGroup() == 31
+    assert sim.forceDict["IdealChromosomeChain1"].getForceGroup() != 31
+    energies = sim.getForces()["Values"]
+    assert energies.iloc[0] < energies.iloc[1] < 0
+    assert energies.iloc[:-1].sum() == pytest.approx(energies.iloc[-1])
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_custom_nonzero_group_is_preserved(tmp_path, late):
+    sim = system(tmp_path)
+    sim.addHarmonicBonds()
+
+    def custom_confinement():
+        sim.addFlatBottomHarmonic()
+        sim.forceDict["FlatBottomHarmonic"].setForceGroup(7)
+
+    if late:
+        sim.createSimulation()
+        with pytest.warns(UserWarning, match="user defined"):
+            sim.addAdditionalForce(custom_confinement)
+    else:
+        custom_confinement()
+        sim.createSimulation()
+    assert sim.forceDict["FlatBottomHarmonic"].getForceGroup() == 7
+
+
+def test_setup_cannot_silently_replace_an_initialized_system(tmp_path):
+    sim = system(tmp_path)
+    sim.addHarmonicBonds()
+    sim.createSimulation()
+    original_system = sim.system
+    with pytest.raises(ValueError, match="new MiChroM"):
+        sim.setup(platform="CPU")
+    assert sim.system is original_system and sim._isForceDictEqualSystemForces()
+    sim.run(1, report=False)
+    assert sim.simulation.currentStep == 1
+
+
 @pytest.mark.parametrize("active", [False, True])
 def test_late_soft_core_matches_initial_force_and_preserves_state(tmp_path, active):
     early = system(tmp_path / "early", active=active)

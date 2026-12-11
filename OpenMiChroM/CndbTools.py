@@ -18,6 +18,7 @@ from OpenMiChroM._structural_io.converters import convert_structure_file
 
 from OpenMiChroM._cndb_stream.exceptions import CNDBFormatError, FrameNotFoundError
 from OpenMiChroM._cndb_stream.remote import validate_http_url
+from OpenMiChroM._cndb_stream.utils import is_frame_id, sort_frame_ids
 from OpenMiChroM._cndb_stream.version import (
     metadata_from_attrs,
     validate_format_metadata,
@@ -520,7 +521,7 @@ class cndbTools:
                 self.cndb = h5py.File(path, "r")
             except (OSError, ValueError) as exc:
                 raise CNDBFormatError(f"Could not open {path} as a CNDB/HDF5 file: {exc}") from exc
-            if not any(str(key).isdigit() for key in self.cndb) and any(
+            if not any(is_frame_id(key) for key in self.cndb) and any(
                 isinstance(group, h5py.Group) and "spatial_position" in group
                 for group in self.cndb.values()
             ):
@@ -559,10 +560,7 @@ class cndbTools:
                 self.genomic_positions = np.asarray(self.cndb[key])
                 break
         self.Nbeads = len(self.ChromSeq)
-        self.frame_ids = sorted(
-            [key for key in self.cndb.keys() if str(key).isdigit()],
-            key=lambda frame: int(frame),
-        )
+        self.frame_ids = sort_frame_ids([key for key in self.cndb if is_frame_id(key)])
         self.Nframes = len(self.frame_ids)
         self.trajectories = []
         self.current_trajectory = None
@@ -721,13 +719,15 @@ class cndbTools:
         Args:
             frames (list, required):
                 Define which frames to extract the position of the selected beads. The list should include all frames to iterate over, or a iterator that goes over the desired frames. (Default value: `None`, all frames)
-            beadSelection (list of ints, required):
-                List of beads to extract the 3D position for each frame. The list is defined by `beadSelection=[0,1,2,...,N-1]`. (Default value: `None`, all beads) 
-            XYZ (list, required):
-                List of the axis in the Cartesian coordinate system that the position of the bead will get extracted for each frame. The list is defined by `XYZ=[0,1,2]`. where 0, 1 and 2 are the axis X, Y and Z, respectively. (Default value: `XYZ=[0,1,2]`) 
+            beadSelection (optional):
+                Zero-based indices, a slice or a boolean mask with one entry
+                per bead. Defaults to all beads.
+            XYZ (optional):
+                Axis indices (0, 1, 2 for X, Y, Z) or a three-element boolean
+                mask. Defaults to all three axes.
     
         Returns:
-            (:math:`N_{frames}`, :math:`N_{beads}`, 3) :class:`numpy.ndarray`: Returns an array of the 3D position of the selected beads for different frames.
+            numpy.ndarray: Selected coordinates with shape (frames, beads, axes).
         """
         if self.closed:
             raise ValueError("Cannot read coordinates from closed CNDBTools resources.")
@@ -883,12 +883,26 @@ class cndbTools:
             )
         return selected
 
+    @staticmethod
+    def _selection_indices(values, size, name):
+        selection = np.asarray(values)
+        if selection.dtype.kind == "b":
+            if selection.shape != (size,):
+                raise IndexError(f"{name} mask must have length {size}.")
+            return np.flatnonzero(selection)
+        if selection.ndim > 1 or (selection.size and selection.dtype.kind not in "iu"):
+            raise IndexError(f"{name} must contain one-dimensional integer indices.")
+        # Check before casting: a large uint64 could otherwise wrap to -1.
+        if selection.dtype.kind == "u" and np.any(selection >= size):
+            raise IndexError(f"{name} contains an out-of-range index.")
+        return np.atleast_1d(selection).astype(np.intp, copy=False)
+
     def _normalize_bead_selection(self, beadSelection):
         if beadSelection is None:
             return np.arange(self.Nbeads, dtype=int)
         if isinstance(beadSelection, slice):
             return np.arange(self.Nbeads, dtype=int)[beadSelection]
-        selection = np.atleast_1d(np.asarray(beadSelection, dtype=int))
+        selection = self._selection_indices(beadSelection, self.Nbeads, "Bead selection")
         if np.any(selection < 0):
             selection = np.where(selection < 0, selection + self.Nbeads, selection)
         if np.any(selection < 0) or np.any(selection >= self.Nbeads):
@@ -897,9 +911,9 @@ class cndbTools:
             )
         return selection
 
-    @staticmethod
-    def _normalize_axes(XYZ):
-        axes = np.atleast_1d(np.asarray(XYZ, dtype=int))
+    @classmethod
+    def _normalize_axes(cls, XYZ):
+        axes = cls._selection_indices(XYZ, 3, "XYZ axes")
         if np.any(axes < 0) or np.any(axes > 2):
             raise IndexError("XYZ axes must contain only 0, 1, or 2.")
         return axes
@@ -1137,21 +1151,22 @@ class cndbTools:
         res = (res[:N]).real   
         return res/(N-np.arange(0,N)) #this is the normalized autocorrelation
 
-        #r is an (T,3) ndarray: [time stamps,dof]
     def _msd_fft(self, r):
-        R"""
-        Internal function. 
-        """
-        N=len(r)
-        D=np.square(r).sum(axis=1)
-        D=np.append(D,0)
-        S2=sum([self._autocorrFFT(r[:, i]) for i in range(r.shape[1])])
-        Q=2*D.sum()
-        S1=[]
-        for m in range(N):
-            Q=Q-D[m-1]-D[N-m]
-            S1.append(Q/(N-m))
-        return np.array(S1) - 2*S2
+        """Time-averaged MSD for a single bead, including lag zero."""
+        # A fixed translation cancels in all displacements. Center in double
+        # precision before squaring or taking the FFT, especially for float32 CNDB.
+        r = np.asarray(r, dtype=np.float64)
+        if not len(r):
+            return np.empty(0, dtype=float)
+        r = r - r.mean(axis=0)
+        squares = np.sum(r * r, axis=1)
+        # Sum each end directly instead of subtracting almost all of the
+        # total at long lags, where only a few pairs contribute.
+        pairs = np.arange(len(r), 0, -1)
+        ends = np.cumsum(squares)[::-1] + np.cumsum(squares[::-1])[::-1]
+        msd = ends / pairs - 2 * sum(self._autocorrFFT(axis) for axis in r.T)
+        msd[0] = 0.0
+        return msd
 
     def compute_RadNumDens(self, xyz, dr=1.0, ref='centroid', center=None, *, normalization="shell-volume"):
 

@@ -97,6 +97,22 @@ limit for newly introduced file contents is 32 MiB.
 Numerical changes in OpenMiChroM 2.0
 ------------------------------------
 
+* When loading a PDB or NDB structure, OpenMiChroM reads the first model
+  and keeps its chains separate. Check any previous restart from a reporter
+  snapshot: a chain identifier could shift the coordinate columns. New PDB
+  and GRO snapshots use LEU for B4 and ARG for B3. For older files that
+  used ARG for both, supply the original sequence with ``ChromSeq``.
+* Local and streamed CNDB readers recognize both ``2`` and ``t_2`` frame
+  names. Use integer indices or a boolean mask for bead and axis selections.
+  Recalculate mean-squared displacement from saved coordinates if previous
+  results used single precision: rounding could distort long time lags.
+* Adam fixes both directions of a pair in ``fixedPoints``, including when
+  starting from saved moments. Pass the list again after restarting or
+  reloading the target. Use separate training objects for IC and type fits.
+* Confinement forces remain finite on the center axis. Analytic IC requires
+  ``dinit >= 2`` because the logarithm in its denominator vanishes at one.
+  Adding a force after initialization now uses a free energy group when
+  available. Use a new MiChroM object to set up a second simulation.
 * Training now accumulates the contact map of the current frame, including the
   first one. Previously a one-frame IC training run could accumulate a zero
   map. Normalizing Hi-C contact probabilities no longer doubles symmetric

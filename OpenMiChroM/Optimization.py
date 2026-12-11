@@ -18,7 +18,6 @@ except:
     print('Failed to load OpenMM. Check your configuration.')
 
 import numpy as np
-import random
 from scipy.spatial import distance
 import scipy as sc
 import itertools
@@ -346,7 +345,7 @@ class AdamTraining:
             os.unlink(marker)
             
         
-    def _update(self, w, dw):
+    def _update(self, w, dw, *, mask=None):
         """Validate an Adam step before changing or persisting optimizer state."""
         w, dw = np.asarray(w, dtype=float), np.asarray(dw, dtype=float)
         if w.shape != dw.shape or not np.isfinite(w).all() or not np.isfinite(dw).all():
@@ -363,9 +362,15 @@ class AdamTraining:
                 or np.any(velocity < 0)):
             raise ValueError("Adam stored moments must be finite, match the gradient, "
                              "and have nonnegative second moments.")
+        if mask is not None:
+            # A zero gradient alone cannot freeze a pair with saved momentum.
+            dw = np.where(mask, 0.0, dw)
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             moment = self.beta1 * moment + (1 - self.beta1) * dw
             velocity = self.beta2 * velocity + (1 - self.beta2) * dw**2
+            if mask is not None:
+                # Mask the new arrays, leaving the previous generation intact on failure.
+                moment[mask] = velocity[mask] = 0.0
             m_corr = moment / (1 - self.beta1**self.t)
             v_corr = velocity / (1 - self.beta2**self.t)
             if self.method == 'qh':
@@ -547,7 +552,9 @@ class AdamTraining:
             Lambdas (file, required):
                 The matrix containing the energies values used to make the simulation in that step. 
             fixedPoints (list, optional):
-                List of all pairs (i,j) of interactions that will remain unchanged throughout the optimization procedure.
+                Pairs of zero-based bead indices to freeze in both directions.
+                They stay fixed until the target is reloaded. Supply them again
+                after a restart; the checkpoint stores moments, not selections.
         
         Returns:
             :math:`(N,N)` :class:`numpy.ndarray`:
@@ -559,20 +566,21 @@ class AdamTraining:
         if (self.Pi.shape != self.phi_exp.shape or not np.isfinite(self.Pi).all()
                 or not np.isfinite(self.phi_exp).all()):
             raise ValueError("Experimental and accumulated contact maps must be finite and have matching shapes.")
-        phi_sim = np.where(self.mask, 0.0, self.Pi / self.NFrames)
+        # Keep measured values for fixed pairs in the diagnostic map.
+        phi_sim = np.where(self.phi_exp == 0.0, 0.0, self.Pi / self.NFrames)
         lambdas = read_parameter_table(Lambdas)
         if lambdas.shape != self.phi_exp.shape or not np.isfinite(lambdas.values).all():
             raise ValueError("Adam coefficient table must be finite and match the contact map.")
         mask = self.mask.copy()
         if fixedPoints is not None:
             for pair in fixedPoints:
-                if (len(pair) != 2 or any(not isinstance(i, (int, np.integer))
+                if (len(pair) != 2 or any(isinstance(i, (bool, np.bool_))
+                                         or not isinstance(i, (int, np.integer))
                                          or not 0 <= i < len(mask) for i in pair)):
                     raise ValueError("Fixed points must be pairs of in-range bead indices.")
-                mask[tuple(pair)] = True
-        updated = self._update(lambdas.values, self.phi_exp - phi_sim)
-        if fixedPoints is not None:
-            updated = np.where(mask, lambdas.values, updated)
+                i, j = pair
+                mask[i, j] = mask[j, i] = True
+        updated = self._update(lambdas.values, self.phi_exp - phi_sim, mask=mask)
         self.phi_sim, self.lambdas, self.mask = phi_sim, lambdas, mask
         denominator = np.sum(np.triu(self.phi_exp, k=3))
         self.error = (np.sum(np.abs(np.triu(phi_sim - self.phi_exp, k=3))) / denominator
@@ -809,7 +817,9 @@ class CustomMiChroMTraining:
     
     The :class:`~.CustomMiChroMTraining` class receive a Hi-C matrix (text file) as input. The parameters :math:`\mu` (mi) and rc are part of the probability of crosslink function :math:`f(r_{i,j}) = \frac{1}{2}\left( 1 + tanh\left[\mu(r_c - r_{i,j}\right] \right)`, where :math:`r_{i,j}` is the spatial distance between loci (beads) *i* and *j*.
     
-    :class:`~.CustomMiChroMTraining` optimizes the type-to-type (Types) and the Ideal Chromosome (IC) potential parameters separately. 
+    :class:`~.CustomMiChroMTraining` optimizes the type-to-type (Types) and the Ideal Chromosome (IC) potential parameters separately.
+    Use one instance for each fit: the frame count and contact sum are shared
+    within an instance, but the two fits require different second moments.
     
     Args:
         ChromSeq (file, required):
@@ -859,6 +869,7 @@ class CustomMiChroMTraining:
         self.PiPj_type = np.zeros((self.n_inter,self.n_inter))
         self._type_covariance = _OnlineCovariance()
         self._ic_covariance = _OnlineCovariance()
+        self._sample_mode = None
         self.Nframes = 0 
         
         if not all(isinstance(d, (int, np.integer)) for d in (dinit, dend)) or not 0 <= dinit <= dend:
@@ -888,11 +899,17 @@ class CustomMiChroMTraining:
             return np.array([line.split()[1] for line in handle if line.strip()])
 
    
+    def _check_sample_mode(self, mode):
+        # A new instance may contain imported raw sums with no recorded mode.
+        if self.Nframes and self._sample_mode not in (None, mode):
+            raise ValueError("Use separate training instances for IC and type sampling.")
+
     def prob_calculation_IC(self, state):
         R"""
         Calculates the contact probability matrix and the cross term of the Hessian for the Ideal Chromosome optimization.
         """
 
+        self._check_sample_mode("IC")
         dmax = self._n_ic
         state = np.asarray(state, dtype=float)
         if state.shape != (self.size, 3) or not np.isfinite(state).all():
@@ -907,6 +924,7 @@ class CustomMiChroMTraining:
         self._ic_covariance.add(Pi, self.Nframes)
         PiPj = np.outer(Pi, Pi)
         self.PiPj_IC += PiPj
+        self._sample_mode = "IC"
         self.Nframes += 1 
         
     def calc_phi_sim_IC(self):
@@ -958,6 +976,11 @@ class CustomMiChroMTraining:
         else:
             allmap = np.loadtxt(HiC)
 
+        if (allmap.ndim != 2 or allmap.shape[0] != allmap.shape[1] or not allmap.size
+                or (hasattr(self, "size") and len(allmap) != self.size)):
+            raise ValueError("Contact map must be square and match the chromosome sequence.")
+        if not norm and not np.isfinite(allmap).all():
+            raise ValueError("The input contact probabilities must be finite.")
         if KR==True:
             allmap = self.knight_ruiz_balance(allmap)
 
@@ -1024,6 +1047,7 @@ class CustomMiChroMTraining:
         
         if self.Nframes < 1:
             raise ValueError("Accumulate at least one frame before updating IC coefficients.")
+        self._check_sample_mode("IC")
         dmax = self._n_ic
 
         self.get_HiC_exp(exp_map)
@@ -1038,15 +1062,17 @@ class CustomMiChroMTraining:
             PiPj_mean, phi_sim, require_full_rank=require_full_rank,
             sample_count=self.Nframes, covariance=covariance)
 
-        self.lambdas_new = np.dot(invB,g)
         if self.IClist is None:
             raise ValueError("IClist is required to update IC coefficients.")
-        self.lambdas_old = np.loadtxt(self.IClist, ndmin=2)
-        if self.lambdas_old.shape[1] != 1 or len(self.lambdas_old) < dmax:
+        initial = np.loadtxt(self.IClist, ndmin=2)
+        if initial.shape[1] != 1 or len(initial) < dmax:
             raise ValueError(f"IClist must have one column with at least {dmax} IC coefficients.")
-        self.lambdas_old = self.lambdas_old[:, 0]
-        
-        lambdas_final = self.lambdas_old[:dmax] - damp*self.lambdas_new
+        update = np.dot(invB, g)
+        lambdas_final = initial[:dmax, 0] - damp * update
+        if not np.isfinite(lambdas_final).all():
+            raise ValueError("IC coefficients and updates must be finite.")
+        self.lambdas_old = initial[:, 0]
+        self.lambdas_new = update
 
         if write_error:
             self.tolerance = np.sum(np.absolute(g))/np.sum(phi_exp)
@@ -1062,6 +1088,7 @@ class CustomMiChroMTraining:
         Calculates the contact probability matrix and the cross term of the Hessian for the type-to-type interactions optimization.
         Self contacts are excluded from both the observable and its pair count.
         """
+        self._check_sample_mode("types")
         state = np.asarray(state, dtype=float)
         if state.shape != (self.size, 3) or not np.isfinite(state).all():
             raise ValueError("state must contain one finite 3D position per bead.")
@@ -1075,6 +1102,7 @@ class CustomMiChroMTraining:
         
         self.Pold_type += p_instant 
         self.PiPj_type += PiPj
+        self._sample_mode = "types"
         self.Nframes += 1  
     
     def calc_phi_exp_types(self):
@@ -1127,7 +1155,7 @@ class CustomMiChroMTraining:
         Calculates the Pearson's Correlation between the experimental Hi-C used as a reference for the training and the *in silico* Hi-C obtained from the optimization step.
         """
         r1 = self.get_HiC_sim()
-        r2 = self.expHiC
+        r2 = self.expHiC.copy()
 
         r1[np.isinf(r1)]= 0.0
         r1[np.isnan(r1)]= 0.0
@@ -1140,16 +1168,8 @@ class CustomMiChroMTraining:
         np.fill_diagonal(r2,0.0)
 
 
-        SEED = 100
-        random.seed(SEED)
-        a1 = np.asarray(random.sample(list(r1[np.triu_indices(np.shape(r1)[0])]),int(0.1*np.shape(r1)[0]*np.shape(r1)[0])))
-        a1 = r1[np.triu_indices(np.shape(r1)[0])]
-        random.seed(SEED)
-        a2 = np.asarray(random.sample(list(r2[np.triu_indices(np.shape(r2)[0])]),int(0.1*np.shape(r2)[0]*np.shape(r2)[0])))
-        a2 = r2[np.triu_indices(np.shape(r1)[0])]
-
-
-        return(pearsonr(a1,a2)[0])
+        upper = np.triu_indices(len(r1))
+        return pearsonr(r1[upper], r2[upper])[0]
         
     def get_lambdas_types(self, exp_map, damp=5*10**-7, write_error=True, *, require_full_rank=False):
         R"""
@@ -1164,6 +1184,7 @@ class CustomMiChroMTraining:
         """
         if self.Nframes < 1:
             raise ValueError("Accumulate at least one frame before updating type coefficients.")
+        self._check_sample_mode("types")
         self.get_HiC_exp(exp_map)
         
         phi_exp = self.calc_phi_exp_types()
@@ -1175,19 +1196,20 @@ class CustomMiChroMTraining:
         PiPj_mean = self.get_PiPj_sim_types()
         
         ind = np.triu_indices(self.n_types)
-        phi_sim_linear = []
-
-        for pcount,q in enumerate(itertools.combinations_with_replacement(range(self.n_types), r=2)):
-            phi_sim_linear.append(phi_sim[ind[0][pcount], ind[1][pcount]])
-           
-        phi_sim_linear = np.array(phi_sim_linear)
-
         phi_sim_linear, covariance = self._type_covariance.statistics(
-            self.Nframes, phi_sim_linear, PiPj_mean)
+            self.Nframes, phi_sim[ind], PiPj_mean)
         g[ind] = phi_exp[ind] - phi_sim_linear
         invB = _covariance_pseudoinverse(
             PiPj_mean, phi_sim_linear, require_full_rank=require_full_rank,
             sample_count=self.Nframes, covariance=covariance)
+
+        lambdas = np.matmul(invB, g[ind])
+        update = np.zeros((self.n_types, self.n_types))
+        update[ind] = update[(ind[1], ind[0])] = lambdas
+        lambdas_final = self.lambdas_old - damp * update
+        if not np.isfinite(lambdas_final).all():
+            raise ValueError("Type coefficients and updates must be finite.")
+        self.lambdas_new = update
 
         if write_error:
             tolerance = np.sum(np.absolute(g))/np.sum(phi_exp)
@@ -1196,19 +1218,4 @@ class CustomMiChroMTraining:
             with open('tolerance_and_pearson_types','a') as tf:
                     tf.write("Tolerance: %f  Pearson's Correlation: %f\n" % (tolerance, pearson))   
         
-        g_vec = []
-        for pcount,q in enumerate(itertools.combinations_with_replacement(range(self.n_types), r=2)):
-            g_vec.append(g[ind[0][pcount], ind[1][pcount]])
-        g_vec = np.array(g_vec)
-        
-        lambdas = np.matmul(invB, g_vec)
-        
-        self.lambdas_new = np.zeros((self.n_types,self.n_types))
-        
-        inds = np.triu_indices_from(self.lambdas_new)
-        self.lambdas_new[inds] = lambdas
-        self.lambdas_new[(inds[1], inds[0])] = lambdas 
-        
-        lambdas_final = self.lambdas_old  - damp*self.lambdas_new
-
         return(pd.DataFrame(lambdas_final,columns=self.header_types))

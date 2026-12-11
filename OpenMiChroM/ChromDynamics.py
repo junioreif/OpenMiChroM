@@ -41,6 +41,7 @@ from textwrap import dedent
 from . import __version__
 from ._pdb_fields import validate_pdb_fields
 from ._parameter_tables import read_parameter_table
+from .Converters import PDB_RESIDUES, _ndb_chain_fields, _parse_gro_atom, _pdb_atom_fields, _type_from_atom
 from .CustomReporter import *
 
 def _custom_ic_table(path, n_beads, dinit, dend, max_separation):
@@ -58,6 +59,30 @@ def _custom_ic_table(path, n_beads, dinit, dend, max_separation):
     table = np.zeros(n_beads)
     table[dinit:dinit + count] = values[:count, 0]
     return table
+
+
+def _analytic_ic_energy(dinit, dend):
+    # OpenMM evaluates the logarithm even for neighbors masked by step().
+    if not 2 <= dinit <= dend:
+        raise ValueError("Analytic IC requires 2 <= dinit <= dend; log(1) is zero.")
+    return ("step(d-dinit)*(gamma1/log(max(d,2)) + gamma2/d + gamma3/d^2)*step(dend-d)*f;"
+            "f=0.5*(1. + tanh(mu*(rc - r)));"
+            "d=abs(idx1-idx2)")
+
+
+def _assign_force_group(name, force, used):
+    """Keep the first per-chain IC in group 31; avoid summing unrelated energies."""
+    if name == "ActiveForce":
+        force.setForceGroup(0)
+    elif force.getForceGroup() == 0:
+        # OpenMM defaults to zero. Preserve any explicit nonzero assignment.
+        order = range(31, -1, -1) if "IdealChromosomeChain" in name else range(32)
+        group = next((g for g in order if g not in used), None)
+        if group is None:
+            warnings.warn("All 32 force groups are in use; group 31 reports a combined energy.")
+            group = 31
+        force.setForceGroup(group)
+    used.add(force.getForceGroup())
 
 
 class MiChroM:
@@ -141,9 +166,11 @@ class MiChroM:
             printing (bool, optional): Compatibility spelling for ``verbose``.
 
         Raises:
-            ValueError: If an unknown integrator or precision is specified.
+            ValueError: If a simulation already exists, or the integrator or precision is unknown.
             Exception: If no suitable computational platform is available.
         """
+        if self.contexted:
+            raise ValueError("Simulation already initialized. Create a new MiChroM instance to run setup again.")
         show_output = self._resolve_verbose(verbose, printing)
         precision = precision.lower()
         if precision not in ["mixed", "single", "double"]:
@@ -231,13 +258,13 @@ class MiChroM:
         Raises:
             ValueError: If the input data is not in the correct format or contains NaN values.
         """
-        data = np.asarray(data, dtype=float)
-
-        if data.shape[1] != 3:
-            raise ValueError("Input data must have shape (N, 3).")
-
-        if np.isnan(data).any():
-            raise ValueError("Input data contains NaN values.")
+        data = np.array(data, dtype=float, copy=True)
+        if data.ndim == 2 and data.shape[0] == 3 and data.shape[1] != 3:
+            data = data.T
+        if data.ndim != 2 or data.shape[1] != 3 or not len(data):
+            raise ValueError("Input data must have shape (N, 3) or (3, N) with at least one bead.")
+        if not np.isfinite(data).all():
+            raise ValueError("Input coordinates must be finite.")
 
         if center:
             data -= np.mean(data, axis=0)
@@ -297,7 +324,7 @@ class MiChroM:
         """
         data = np.asarray(beadsPos, dtype=float)
         if randomize:
-            data += (np.random.random(data.shape) * 2 - 1) * randomOffset
+            data = data + (np.random.random(data.shape) * 2 - 1) * randomOffset
 
         self.data = units.Quantity(data, self.nm)
         self.N = len(self.data)
@@ -369,10 +396,12 @@ class MiChroM:
             zConf (float, optional): Half-height of the cylindrical confinement along the z-axis in nanometers. Defaults to 10.0.
             kConf (float, optional): Force constant (stiffness) of the confinement potential. Defaults to 30.0.
         """
+        # In all three confinements, bound the squared radius from below:
+        # differentiating sqrt(0) otherwise gives NaN even in the flat region.
         cylConfEnergy = (
             "step(r_xy - r_cyn) * 0.5 * k_cyn * (r_xy - r_cyn)^2 + "
             "step(abs(z) - zconf) * 0.5 * k_cyn * (abs(z) - zconf)^2;"
-            "r_xy = sqrt(x^2 + y^2)"
+            "r_xy = sqrt(max(x^2 + y^2, 1e-24))"
         )
         cylConfForce = self.mm.CustomExternalForce(cylConfEnergy)
         cylConfForce.addGlobalParameter('r_cyn', rConf)
@@ -408,7 +437,7 @@ class MiChroM:
         # Define the energy expression for the flat-bottom harmonic potential
         energyExpression = (
             "step(r - rRes) * 0.5 * kR * (r - rRes)^2;"
-            "r = sqrt(x^2 + y^2 + z^2)"
+            "r = sqrt(max(x^2 + y^2 + z^2, 1e-24))"
         )
 
         # Create the custom external force using the energy expression
@@ -450,7 +479,7 @@ class MiChroM:
         # Define the energy expression for the spherical confinement using a shifted Lennard-Jones potential
         energyExpression = (
             "(4 * epsilon * ((sigma/deltaR)^12 - (sigma/deltaR)^6) + epsilon) * step(cutoff - deltaR);"
-            "deltaR = R - sqrt(x^2 + y^2 + z^2)"
+            "deltaR = R - sqrt(max(x^2 + y^2 + z^2, 1e-24))"
         )
 
         # Create the custom external force using the energy expression
@@ -557,8 +586,8 @@ class MiChroM:
         Args:
             kA (float or array-like, optional):
                 Angle potential coefficient(s). If a single float is provided, the same coefficient is used
-                for all angles. If an array is provided, it must have a length of N-2 (number of angles),
-                and each angle will use the corresponding coefficient. Defaults to 2.0.
+                for all angles. An array needs one entry per angle: a linear chain of N beads
+                contributes max(0, N-2) angles, and a ring contributes N. Defaults to 2.0.
 
         Raises:
             ValueError: If kA is an array and its length does not match the expected number of angles.
@@ -566,8 +595,10 @@ class MiChroM:
         # Determine the number of angles based on chains
         num_angles = 0
         for start, end, isRing in self.chains:
-            num_angles += (end - start - 1)
+            num_angles += max(0, end - start - 1)
             if isRing:
+                if end - start < 2:
+                    raise ValueError("Ring angles require at least three beads.")
                 num_angles += 2  # For the two additional angles in a ring
 
         # Ensure kA is an array of coefficients
@@ -991,17 +1022,13 @@ class MiChroM:
             Gamma3 (float, required):
                 Ideal Chromosome parameter. (Default value = -3.727).
             dinit (int, required):
-                The first neighbor in sequence separation (Genomic Distance) to be considered in the Ideal Chromosome potential. (Default value = 3).
+                First genomic separation to include. Must be at least 2 because log(1) is zero. Defaults to 3.
             dend (int, required):
                 The last neighbor in sequence separation (Genomic Distance) to be considered in the Ideal Chromosome potential. (Default value = 500).
         """
 
 
-        energyIC = ("step(d-dinit)*(gamma1/log(d) + gamma2/d + gamma3/d^2)*step(dend -d)*f;"
-                   "f=0.5*(1. + tanh(mu*(rc - r)));"
-                   "d=abs(idx1-idx2)")
-
-        IC = self.mm.CustomNonbondedForce(energyIC)
+        IC = self.mm.CustomNonbondedForce(_analytic_ic_energy(dinit, dend))
 
         IC.addGlobalParameter('gamma1', Gamma1) 
         IC.addGlobalParameter('gamma2', Gamma2)
@@ -1046,19 +1073,14 @@ class MiChroM:
             Gamma3 (float, required):
                 Ideal Chromosome parameter. (Default value = -3.727).
             dinit (int, required):
-                The first neighbor in sequence separation (Genomic Distance) to be considered in the Ideal Chromosome potential. (Default value = 3).
+                First genomic separation to include. Must be at least 2 because log(1) is zero. Defaults to 3.
             dend (int, required):
                 The last neighbor in sequence separation (Genomic Distance) to be considered in the Ideal Chromosome potential. (Default value = 500).
             chainIndex (integer, required):
                 The index of the chain to add the Ideal Chromosome potential. All chains are stored in :code:`self.chains`. (Default value: :code:`0`).
         """
 
-        energyIC = ("step(d-dinit)*(gamma1/log(d) + gamma2/d + gamma3/d^2)*step(dend-d)*f;"
-                   "f=0.5*(1. + tanh(mu*(rc - r)));"
-                   "d=abs(idx1-idx2)")
-        
-        
-        IC = self.mm.CustomNonbondedForce(energyIC)
+        IC = self.mm.CustomNonbondedForce(_analytic_ic_energy(dinit, dend))
 
         IC.addGlobalParameter('gamma1', Gamma1) 
         IC.addGlobalParameter('gamma2', Gamma2)
@@ -1278,7 +1300,6 @@ class MiChroM:
             warnings.warn("Using user defined force function. Make sure to include the new force object in the MiChroM.forceDict dictionary.")
 
         oldForces = self.forceDict.copy()
-        oldForceDictKeys = list(oldForces)
         oldBonds = list(self.bondsForException)
         try:
             # The callback registers one new object, not an existing force's replacement.
@@ -1308,26 +1329,8 @@ class MiChroM:
             for existing in oldForces.values():
                 self._configureNonbondedForce(existing, set_method=False)
 
-        # The active integrator reads f0 as the noise amplitude. A newly
-        # created force defaults to group zero and must not enter that group.
-        if "ActiveForce" in self.forceDict and newForceDictKey != "ActiveForce" and force.getForceGroup() == 0:
-            if "IdealChromosomeChain" in newForceDictKey:
-                force.setForceGroup(31)
-            else:
-                used_groups = {self.forceDict[name].getForceGroup() for name in oldForceDictKeys}
-                force.setForceGroup(next((group for group in range(1, 31) if group not in used_groups), 31))
-       
-        # add the force
+        _assign_force_group(newForceDictKey, force, {f.getForceGroup() for f in oldForces.values()})
         print("adding force ", newForceDictKey, self.system.addForce(self.forceDict[newForceDictKey]))
-
-        #assign force groups
-        for name in self.forceDict.keys():
-            force_group = self.forceDict[name].getForceGroup()
-            if force_group>31: 
-                force_group=31
-                print("Attention, force was added to Force Group 31 because no other was available.")
-            
-            self.forceDict[name].setForceGroup(force_group)
 
         # reinitialize the system with the new force after force group assignments
         self.context.reinitialize(preserveState=True) 
@@ -1396,15 +1399,11 @@ class MiChroM:
 
         # Group zero is the active-noise amplitude consumed as f0 by the
         # ActiveBrownianIntegrator, independent of force insertion order.
-        forceGroupIndex = 1 if "ActiveForce" in self.forceDict else 0
+        used_groups = {f.getForceGroup() for f in self.forceDict.values() if f.getForceGroup() != 0}
+        if "ActiveForce" in self.forceDict:
+            used_groups.add(0)
         for forceName, force in self.forceDict.items():
-            if forceName == "ActiveForce":
-                force.setForceGroup(0)
-            elif "IdealChromosomeChain" in forceName:
-                force.setForceGroup(31)
-            else:
-                force.setForceGroup(forceGroupIndex)
-                forceGroupIndex += 1
+            _assign_force_group(forceName, force, used_groups)
 
         #self.context = self.mm.Context(
             #self.system, self.integrator, self.platform, self.properties)
@@ -1716,52 +1715,82 @@ class MiChroM:
    
         """
 
-        x = []
-        y = []
-        z = []
-        start = 0
-        typesLetter = []
-        chains = []
-        sizeChain = 0
+        return self._load_coordinate_files(NDBfiles, "ndb", isRing)
 
-        for ndb in NDBfiles:
-            aFile = open(ndb,'r')
+    @staticmethod
+    def _first_model(path, fmt):
+        """Yield (chain, type, xyz) for the initial conformation only."""
+        with open(path, encoding="utf-8") as handle:
+            if fmt == "gro":
+                next(handle, None)  # title
+                count = int(next(handle, ""))
+                for line_number in range(3, count + 3):
+                    _, residue, atom, _, xyz = _parse_gro_atom(
+                        next(handle, ""), path=path, line_number=line_number
+                    )
+                    yield 0, _type_from_atom(atom, residue)[0], xyz
+                return
 
-            lines = aFile.read().splitlines()
-
-            for line in lines:
-                line = line.split()
-
-                if line[0] == 'CHROM':
-                    x.append(float(line[5]))
-                    y.append(float(line[6]))
-                    z.append(float(line[7]))
-
-                    typesLetter.append(line[2])
-
-                    sizeChain += 1
-                elif line[0] == "TER" or line[0] == "END":
+            segment = 0
+            for line_number, line in enumerate(handle, 1):
+                if not line.strip():
+                    continue
+                record = line.split(maxsplit=1)[0]
+                if record in ("END", "ENDMDL"):
                     break
-            
-            if (isRing):
-                chains.append((start, sizeChain-1, 1))
-            else:
-                chains.append((start, sizeChain-1, 0))
-                
-            start = sizeChain 
+                if record == "TER":
+                    segment += 1
+                elif fmt == "pdb" and record == "ATOM":
+                    atom, residue, chain, _, xyz = _pdb_atom_fields(
+                        line, path=path, line_number=line_number
+                    )
+                    yield (segment, chain), _type_from_atom(atom, residue)[0], xyz
+                elif fmt == "ndb" and record == "CHROM":
+                    fields = line.split()
+                    chain, _, offset = _ndb_chain_fields(fields)
+                    yield (segment, chain), fields[2], [float(x) for x in fields[offset:offset+3]]
 
-        print("Chains: ", chains)
+    def _load_coordinate_files(self, files, fmt, is_ring, sequences=None):
+        """Keep chain boundaries and validate each file's sequence separately."""
+        if isinstance(files, (str, os.PathLike)):
+            files = [files]
+        if isinstance(sequences, (str, os.PathLike)):
+            sequences = [sequences]
+        if not files:
+            raise ValueError("Provide at least one coordinate file.")
+        if sequences is not None and len(sequences) != len(files):
+            raise ValueError("Number of sequence files provided must agree with number of coordinate files!")
 
-        if set(typesLetter) == {'SQ'}:
-            typesLetter = ['bead{:}'.format(x) for x in range(1,len(typesLetter)+1)]
+        coords, labels, chains = [], [], []
+        for index, path in enumerate(files):
+            file_start = start = len(coords)
+            previous = None
+            for chain, label, xyz in self._first_model(path, fmt):
+                if chain != previous and len(coords) > start:
+                    chains.append((start, len(coords) - 1, is_ring))
+                    start = len(coords)
+                previous = chain
+                coords.append(xyz)
+                labels.append(label)
+            if len(coords) == file_start:
+                raise ValueError(f"No coordinates in the first model of {path}.")
+            chains.append((start, len(coords) - 1, is_ring))
+            if sequences is not None:
+                with open(sequences[index], encoding="utf-8") as sequence:
+                    override = [row.split()[1] for row in sequence if row.strip()]
+                if len(override) != len(coords) - file_start:
+                    raise ValueError(f"Sequence length is different from coordinates length for {path}!")
+                labels[file_start:] = override
 
-        self.diff_types = set(typesLetter)
-        
-        self.type_list_letter = typesLetter
-
+        if fmt == "ndb" and set(labels) == {"SQ"}:
+            labels = [f"bead{i+1}" for i in range(len(labels))]
+        xyz = np.asarray(coords, dtype=float)
+        if xyz.shape != (len(labels), 3) or not np.isfinite(xyz).all():
+            raise ValueError("Expected three finite coordinates per bead.")
+        self.diff_types = set(labels)
+        self.type_list_letter = labels
         self.setChains(chains)
-
-        return np.vstack([x,y,z]).T
+        return xyz
     
     
     def loadGRO(self, GROfiles=None, ChromSeq=None, isRing=False):
@@ -1788,81 +1817,19 @@ class MiChroM:
    
         """
         
-        x = []
-        y = []
-        z = []
-        start = 0
-        chains = []
-        sizeChain = 0
-        typesLetter = []
-        
-        for gro in GROfiles:
-            aFile = open(gro,'r')
-            pos = aFile.read().splitlines()
-            size = int(pos[1])
-            
-            for t in range(2, len(pos)-1):
+        return self._load_coordinate_files(GROfiles, "gro", isRing, ChromSeq)
 
-                try:
-                    float(pos[t].split()[3]); float(pos[t].split()[4]); float(pos[t].split()[5])
-                    pos[t] = pos[t].split()
-                except:
-                    pos[t] = [str(pos[t][0:10]).split()[0], str(pos[t][10:15]), str(pos[t][15:20]), str(pos[t][20:28]), str(pos[t][28:36]), str(pos[t][36:44])]
-                
-                x.append(float(pos[t][3]))
-                y.append(float(pos[t][4]))
-                z.append(float(pos[t][5]))
-                
-                typesLetter.append(self._aa2types(pos[t][0][-3:]))
-                sizeChain += 1
-
-            if (isRing):
-                chains.append((start, sizeChain-1, 1))
-            else:
-                chains.append((start, sizeChain-1, 0))
-            
-            start = sizeChain 
-            
-        if not ChromSeq is None:
-
-            if len(ChromSeq) != len(GROfiles):
-                raise ValueError("Number of sequence files provided must agree with number of coordinate files!")
-
-            typesLetter = []
-            for seqFile in ChromSeq:
-                print('Reading sequence in {}...'.format(seqFile))
-                with open(seqFile, 'r') as sequence:
-                    for type in sequence:
-                        typesLetter.append(type.split()[1])
-
-        if len(typesLetter) != len(x):
-            raise ValueError("Sequence length is different from coordinates length!")
-
-        
-        self.diff_types = set(typesLetter)
-
-        self.type_list_letter = typesLetter
-
-        self.setChains(chains)
-
-        return np.vstack([x,y,z]).T
-
-
-    def _aa2types (self, amino_acid):
-        
-        Type_conversion = {'ASP':"A1", 'GLU':"A2", 'HIS':"B1", 'LYS':"B2", 'ARG':"B3", 'ARG':"B3", 'ASN':"NA"}
-
-        if amino_acid in Type_conversion.keys():
-            return Type_conversion[amino_acid]
-        else:
-            return 'NA'
+    def _aa2types(self, amino_acid):
+        return _type_from_atom("CA", amino_acid)[0]
 
 
     def loadPDB(self, PDBfiles=None, ChromSeq=None, isRing=False):
         R"""
         Loads a single or multiple *.pdb* files and gets position and types of the chromosome beads.
         Here we consider the chromosome beads as the carbon-alpha to mimic a protein. This trick helps to use the standard macromolecules visualization software. 
-        The type-to-residue conversion follows: {'ALA':0, 'ARG':1, 'ASP':2, 'GLU':3,'GLY':4, 'LEU' :5, 'ASN' :6}.
+        Only the first model is loaded. Chain identifiers and TER records
+        separate chains. For older files that use ARG for both B3 and B4,
+        supply ChromSeq to distinguish them.
         
         Args:
 
@@ -1881,64 +1848,7 @@ class MiChroM:
    
         """
         
-        x = []
-        y = []
-        z = []
-        start = 0
-        chains = []
-        sizeChain = 0
-        typesLetter = []
-        
-        for pdb in PDBfiles:
-            aFile = open(pdb,'r')
-            pos = aFile.read().splitlines()
-
-            for t in range(len(pos)):
-
-                try:
-                    float(pos[t].split()[5]); float(pos[t].split()[6]); float(pos[t].split()[7])
-                    pos[t] = pos[t].split()
-                except:
-                    pos[t] = [str(pos[t][0:6]).split()[0], pos[t][6:11], pos[t][12:6], pos[t][17:20], pos[t][22:26], pos[t][30:38], pos[t][38:46], pos[t][46:54]]
-
-                if pos[t][0] == 'ATOM':
-                    x.append(float(pos[t][5]))
-                    y.append(float(pos[t][6]))
-                    z.append(float(pos[t][7]))
-                    typesLetter.append(self._aa2types(pos[t][3]))
-                    sizeChain += 1
-
-            if (isRing):
-                chains.append((start, sizeChain-1, 1))
-            else:
-                chains.append((start, sizeChain-1, 0))
-                
-            start = sizeChain 
-
-        if not ChromSeq is None:
-
-            if len(ChromSeq) != len(PDBfiles):
-                raise ValueError("Number of sequence files provided must agree with number of coordinate files!")
-
-            typesLetter = []
-            for seqFile in ChromSeq:
-                print('Reading sequence in {}...'.format(seqFile))
-                with open(seqFile, 'r') as sequence:
-                    for type in sequence:
-                        typesLetter.append(type.split()[1])
-
-        if len(typesLetter) != len(x):
-            raise ValueError("Sequence length is different from coordinates length!")
-            
-        print("Chains: ", chains)
-
-        self.diff_types = set(typesLetter)
-
-        self.type_list_letter = typesLetter
-
-        self.setChains(chains)
-
-        return np.vstack([x,y,z]).T
+        return self._load_coordinate_files(PDBfiles, "pdb", isRing, ChromSeq)
 
     def loadBed(self, bedFile, chromosome):
         """
@@ -2305,7 +2215,7 @@ class MiChroM:
             model = "MODEL     {0:4d}"
             title = "TITLE     {0:70s}"
 
-            Res_conversion = {'A1':'ASP', 'A2':'GLU', 'B1':'HIS', 'B2':'LYS', 'B3':'ARG', 'B4':'ARG', 'NA':'ASN'}
+            Res_conversion = PDB_RESIDUES.copy()
             Type_conversion = {0:'CA',1:'CA',2:'CA',3:'CA',4:'CA',5:'CA',6:'CA'}
             
             for chainNum, chain in zip(range(len(self.chains)),self.chains):
@@ -2338,7 +2248,7 @@ class MiChroM:
             gro_style = "{0:5d}{1:5s}{2:5s}{3:5d}{4:8.3f}{5:8.3f}{6:8.3f}"
             gro_box_string = "{0:10.5f}{1:10.5f}{2:10.5f}"
 
-            Res_conversion = {'A1':'ASP', 'A2':'GLU', 'B1':'HIS', 'B2':'LYS', 'B3':'ARG', 'B4':'ARG', 'NA':'ASN'}
+            Res_conversion = PDB_RESIDUES.copy()
             Type_conversion = {'A1':'CA', 'A2':'CA', 'B1':'CA', 'B2':'CA', 'B3':'CA', 'B4':'CA', 'NA':'CA'}
             
             for chainNum, chain in zip(range(len(self.chains)),self.chains):
@@ -2402,8 +2312,11 @@ class MiChroM:
                 
                 seqList = self.type_list_letter[chain[0]:chain[1]+1]
 
-                if len(self.diff_types) == len(self.data):
-                    seqList = ['SQ' for x in range(len(self.type_list_letter))]
+                # Only long, locus-specific identifiers need the SQ placeholder.
+                # A short chromosome can also have a distinct valid type per bead.
+                if (len(set(self.type_list_letter)) == len(self.type_list_letter)
+                        and all(len(label) > 2 for label in self.type_list_letter)):
+                    seqList = ["SQ"] * len(seqList)
 
                 seqChunk = chunks(seqList,23)
                 

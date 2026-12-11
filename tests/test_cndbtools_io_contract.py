@@ -173,6 +173,65 @@ def test_root_version_without_name_takes_precedence_over_header(tmp_path):
         CndbTools().load(path)
 
 
+def test_msd_matches_direct_displacements_for_offset_float32_trajectory():
+    xyz = np.full((1024, 2, 3), 20, dtype=np.float32)
+    xyz[1::2, 0, 0] += 0.125
+    xyz[:, 1] += np.random.default_rng(12).normal(size=(1024, 3))
+    original = xyz.copy()
+    msd = CndbTools().compute_MSD(xyz)
+    np.testing.assert_array_equal(xyz, original)
+    np.testing.assert_allclose(msd[0], np.arange(1024) % 2 * 0.125**2, atol=1e-11)
+    np.testing.assert_array_equal(msd[:, 0], 0)
+    positions = xyz[:, 1].astype(float)
+    for lag in (1, 17, 512, 1023):
+        delta = positions[lag:] - positions[:-lag]
+        assert msd[1, lag] == pytest.approx((delta**2).sum(axis=1).mean(), abs=1e-10)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_flat_prefixed_frames_match_stream_and_survive_conversion(tmp_path, mixed):
+    path = tmp_path / "prefixed.cndb"
+    _make_cndb(path, frames=mixed)
+    with h5py.File(path, "a") as handle:
+        for frame in (10, 2):
+            handle[f"t_{frame}"] = np.full((4, 3), frame, dtype=np.float32)
+    expected = ["1", "t_2", "3", "t_10"] if mixed else ["t_2", "t_10"]
+    index_path = tmp_path / "index.json"
+    build_index(path, index_path)
+    with _range_server(path.read_bytes()) as (_, url), CndbTools.open(path) as local, \
+            CndbTools.from_remote(f"{url}/trajectory.cndb", index_path=index_path) as remote:
+        assert local.frame_ids == remote.frame_ids == expected
+        assert local.Nframes == len(expected)
+        np.testing.assert_array_equal(local.xyz(), remote.xyz())
+        np.testing.assert_array_equal(local.xyz(frames=[10, "t_2"])[:, 0, 0], [10, 2])
+        coords = local.xyz()
+    ndb = CndbTools.cndb_to_ndb(path, tmp_path / "frames.ndb")
+    with CndbTools.open(ndb) as converted:
+        assert converted.frame_ids == [name.removeprefix("t_") for name in expected]
+        np.testing.assert_array_equal(converted.xyz(), coords)
+
+
+def test_xyz_masks_and_invalid_indices_local_and_stream(tmp_path):
+    path = tmp_path / "masks.cndb"
+    _make_cndb(path)
+    index_path = tmp_path / "index.json"
+    build_index(path, index_path)
+    with _range_server(path.read_bytes()) as (_, url), CndbTools.open(path) as local, \
+            CndbTools.from_remote(f"{url}/trajectory.cndb", index_path=index_path) as remote:
+        for reader in (local, remote):
+            coords = reader.xyz()
+            masked = reader.xyz(beadSelection=[True, False, True, False], XYZ=[True, False, True])
+            np.testing.assert_array_equal(masked, coords[:, ::2, ::2])
+            assert reader.xyz(beadSelection=np.zeros(4, dtype=bool)).shape == (2, 0, 3)
+            assert reader.xyz(beadSelection=[]).shape == (2, 0, 3)
+            np.testing.assert_array_equal(reader.xyz(beadSelection=[-1, 0, -1]), coords[:, [-1, 0, -1]])
+            for invalid in ([2.95], [True, False], [[1]], [2**64 - 1]):
+                with pytest.raises(IndexError):
+                    reader.xyz(beadSelection=invalid)
+                with pytest.raises(IndexError):
+                    reader.xyz(XYZ=invalid)
+
+
 def test_orientation_lags_pairs_and_legacy_weighting():
     reader = CndbTools()
     xyz = np.random.default_rng(7).normal(size=(15, 3))

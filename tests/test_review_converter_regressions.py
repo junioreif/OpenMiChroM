@@ -7,6 +7,7 @@ import pytest
 
 from OpenMiChroM.CndbTools import CndbTools
 from OpenMiChroM.Converters import ndb_to_pdb
+from OpenMiChroM._cndb_stream.exceptions import CNDBFormatError, UnsupportedCNDBVersionError
 from OpenMiChroM._structural_io import converters
 from OpenMiChroM._structural_io.readers import NDBTextReader
 
@@ -195,3 +196,84 @@ def test_hdf5_selected_loops_and_metadata_are_rebased(tmp_path):
         np.testing.assert_array_equal(h5["_ndb_chain_indices"][()], [7, 8])
         np.testing.assert_allclose(h5["_ndb_sigma"][()], [.006, .007])
         np.testing.assert_array_equal(h5["loops"][()], [[1, 2]])
+
+
+@pytest.mark.parametrize("options", [{}, {"start": 0}])
+@pytest.mark.parametrize("codes", [np.array([0, 3], dtype=np.float32), [b"0", b"3"]])
+def test_cndb_roundtrip_preserves_prefixed_frames_and_genomic_positions(tmp_path, options, codes):
+    source = tmp_path / "input.cndb"
+    intervals = [[123, 456], [800, 1050]]
+    with h5py.File(source, "w") as h5:
+        h5.attrs["format_version"] = "1.0.0"
+        h5["types"] = codes
+        h5["_ndb_chain_ids"] = [b"0", b"3"]
+        h5["genomic_position"] = intervals
+        for name in ("1", "t_10", "t_2"):
+            h5[name] = np.full((2, 3), int(name.removeprefix("t_")), dtype="f4")
+
+    result = CndbTools.convert(source, tmp_path / "output.ndb", **options)
+    reader = NDBTextReader(result)
+    assert reader.frame_ids == ["1", "2", "10"]
+    assert reader.types == ["A1", "B2"]
+    assert reader.chain_ids == ["0", "3"]
+    np.testing.assert_array_equal(reader.genomic_positions, intervals)
+    back = CndbTools.convert(result, tmp_path / "roundtrip.cndb")
+    with h5py.File(back) as h5:
+        for key in ("1", "2", "10"):
+            np.testing.assert_array_equal(h5[key][:], np.full((2, 3), int(key)))
+        np.testing.assert_array_equal(h5["types"].asstr()[:], ["A1", "B2"])
+        np.testing.assert_array_equal(h5["_ndb_genomic_intervals"][:], intervals)
+
+
+@pytest.mark.parametrize("options", [{}, {"frames": [1]}])
+def test_cndb_conversion_rejects_ambiguous_model_numbers(tmp_path, options):
+    source = tmp_path / "input.cndb"
+    with h5py.File(source, "w") as h5:
+        h5.attrs["format_version"] = "1.0.0"
+        h5["types"] = [b"A1"]
+        h5["1"] = np.ones((1, 3))
+        h5["t_1"] = np.zeros((1, 3))
+    output = tmp_path / "ambiguous.ndb"
+    with pytest.raises(ValueError, match="unique"):
+        CndbTools.convert(source, output, **options)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("options", [{}, {"start": 0}])
+def test_cndb_conversion_respects_root_version_and_interval_precedence(tmp_path, options):
+    source = tmp_path / "input.cndb"
+    with h5py.File(source, "w") as h5:
+        h5.attrs["format_version"] = "3.0.0"
+        h5.create_group("Header").attrs["format_version"] = "1.0.0"
+        h5["types"] = [b"X1"]
+        h5["_ndb_genomic_intervals"] = [[10, 99]]
+        h5["genomic_position"] = [[1, 100]]
+        h5["t_7"] = np.ones((1, 3))
+    output = tmp_path / "output.ndb"
+    with pytest.raises(UnsupportedCNDBVersionError):
+        CndbTools.convert(source, output, **options)
+    assert not output.exists()
+    with h5py.File(source, "a") as h5:
+        h5.attrs["format_version"] = "1.0.0"
+    reader = NDBTextReader(CndbTools.convert(source, output, **options))
+    assert reader.frame_ids == ["7"]
+    assert reader.types == ["X1"]
+    np.testing.assert_array_equal(reader.genomic_positions, [[10, 99]])
+
+
+@pytest.mark.parametrize("nested,options", [(False, {}), (False, {"start": 0}), (True, {"frames": [1]})])
+@pytest.mark.parametrize("bad_shape", [(), (2, 2)])
+def test_invalid_hdf5_frame_cannot_be_silently_skipped(tmp_path, nested, options, bad_shape):
+    source = tmp_path / "input.cndb"
+    with h5py.File(source, "w") as h5:
+        h5.attrs["format_version"] = "1.0.0"
+        group = h5.create_group("replica1") if nested else h5
+        group["types"] = [b"A1", b"B1"]
+        spatial = group.create_group("spatial_position") if nested else group
+        spatial["1"] = np.zeros((2, 3))
+        spatial["t_0"] = np.zeros(bad_shape)
+    output = tmp_path / "output.ndb"
+    output.write_bytes(b"previous output")
+    with pytest.raises((ValueError, CNDBFormatError), match="shape"):
+        CndbTools.convert(source, output, overwrite=True, **options)
+    assert output.read_bytes() == b"previous output"
