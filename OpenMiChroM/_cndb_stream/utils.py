@@ -16,6 +16,11 @@ def coerce_frame_id(frame: int | str) -> str:
     return str(frame)
 
 
+def is_frame_id(name: str) -> bool:
+    """Recognize numeric frame keys in both flat and nested trajectories."""
+    return str(name).removeprefix("t_").isdecimal()
+
+
 def sort_frame_ids(frame_ids: list[str]) -> list[str]:
     """Sort frame identifiers numerically."""
 

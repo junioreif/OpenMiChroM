@@ -132,8 +132,10 @@ The other formats do not carry every NDB field:
 
 * PDB is primarily a coordinate/visualization format.  OpenMiChroM writes type
   hints for its own round trips, but generic PDB files may not identify every
-  chromatin type or genomic interval. In particular, PDB snapshots from the
-  simulation reporter do not distinguish B3 and B4 by residue name.
+  chromatin type or genomic interval. New PDB and GRO snapshots use ARG
+  for B3 and LEU for B4. Older snapshots can use ARG for both; supply the
+  original sequence to recover those labels (``types`` for conversion or
+  ``ChromSeq`` for simulation).
 * SpaceWalk text preserves traces, chromosomes, genomic intervals, and
   coordinates, but not chromatin types.  With ``write_loops=True`` (the
   default), the companion ``.loops`` file is atomically replaced on every

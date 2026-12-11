@@ -10,6 +10,7 @@ from datetime import datetime
 
 from ._cndb_stream.version import CNDB_FORMAT_NAME, CNDB_FORMAT_VERSION
 from ._pdb_fields import validate_pdb_fields
+from .Converters import PDB_RESIDUES
 from ._cndb_stream.embedded_writer import (
     CNDB_FORMAT_NAME as INDEXED_FORMAT_NAME,
     CNDB_FORMAT_VERSION as INDEXED_FORMAT_VERSION,
@@ -203,9 +204,8 @@ class SaveStructure(StateDataReporter):
                     pdb_file.write(f"MODEL     {self.step + 1:4d}\n")
 
                     totalAtom = 1
-                    Res_conversion = {'A1':'ASP', 'A2':'GLU', 'B1':'HIS', 'B2':'LYS', 'B3':'ARG', 'B4':'ARG', 'NA':'ASN'}
                     for i, line in enumerate(data_chain):
-                        resName = Res_conversion.get(types_chain[i], 'GLY')
+                        resName = PDB_RESIDUES.get(types_chain[i], 'GLY')
                         pdb_line = (
                             f"ATOM  {totalAtom:5d}  CA  {resName} A{totalAtom:4d}    "
                             f"{line[0]:8.3f}{line[1]:8.3f}{line[2]:8.3f}  1.00  0.00           C\n"
@@ -225,9 +225,8 @@ class SaveStructure(StateDataReporter):
                     gro_file.write(f"{len(data_chain)}\n")
 
                     totalAtom = 1
-                    Res_conversion = {'A1':'ASP', 'A2':'GLU', 'B1':'HIS', 'B2':'LYS', 'B3':'ARG', 'B4':'ARG', 'NA':'ASN'}
                     for i, line in enumerate(data_chain):
-                        resName = Res_conversion.get(types_chain[i], 'GLY')
+                        resName = PDB_RESIDUES.get(types_chain[i], 'GLY')
                         gro_line = (
                             f"{totalAtom:5d}{resName:<5}{'CA':>5}{totalAtom:5d}"
                             f"{line[0]:8.3f}{line[1]:8.3f}{line[2]:8.3f}\n"
@@ -248,9 +247,9 @@ class SaveStructure(StateDataReporter):
                     ndb_file.write(f"MODEL        {self.step+1}\n")
                     for i, line in enumerate(data_chain):
                         ndb_line = (
-                            f"CHROM  {i+1:8d} {types_chain[i]:>2}      A{chainNum+1:4d} {i+1:8d}"
-                            f"{line[0]:8.3f}{line[1]:8.3f}{line[2]:8.3f}"
-                            f"{(i)*50000+1:10d}{(i+1)*50000:10d}    0.000\n"
+                            f"CHROM  {i+1:8d} {types_chain[i]:>2} A{chainNum+1:<4d} {i+1:8d} "
+                            f"{line[0]:8.3f} {line[1]:8.3f} {line[2]:8.3f} "
+                            f"{i*50000+1:10d} {(i+1)*50000:10d}    0.000\n"
                         )
                         ndb_file.write(ndb_line)
                     ndb_file.write("END\n")

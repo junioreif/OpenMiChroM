@@ -171,6 +171,15 @@ def _cndb(root, platform, threads):
         _require(trajectory.frame_ids == ["0", "7"], "Frame IDs/order changed")
         np.testing.assert_array_equal(trajectory.xyz(), coordinates)
         np.testing.assert_array_equal(trajectory.xyz(beadSelection=[3, 0, 3]), coordinates[:, [3, 0, 3]])
+        np.testing.assert_array_equal(
+            trajectory.xyz(beadSelection=[True, False, True, False]), coordinates[:, ::2]
+        )
+        # A translated, alternating path has an exact MSD at every lag.
+        path_xyz = np.full((128, 1, 3), 20, dtype=np.float32)
+        path_xyz[1::2, 0, 0] += 0.125
+        np.testing.assert_allclose(
+            trajectory.compute_MSD(path_xyz)[0], np.arange(128) % 2 * 0.125**2, atol=1e-12
+        )
         expected_rg = np.sqrt(np.mean(np.sum((coordinates - coordinates.mean(axis=1, keepdims=True)) ** 2, axis=2), axis=1))
         np.testing.assert_allclose(trajectory.compute_RG(coordinates), expected_rg)
         distance = np.linalg.norm(coordinates[:, :, None] - coordinates[:, None, :], axis=-1)
@@ -180,6 +189,7 @@ def _cndb(root, platform, threads):
 
 def _converters(root, platform, threads):
     import numpy as np
+    from .ChromDynamics import MiChroM
     from .CndbTools import CndbTools
     from .Converters import cndb_to_ndb, ndb_to_cndb, ndb_to_pdb, pdb_to_ndb, ndb_to_spw, spw_to_ndb
 
@@ -188,6 +198,10 @@ def _converters(root, platform, threads):
     types = ["A1", "A2", "B1", "B4"]
     routes = [(ndb, types)]
     pdb = ndb_to_pdb(ndb, root / "structure.pdb")
+    for path in (ndb, pdb):
+        sim = MiChroM(verbose=False)
+        np.testing.assert_allclose(sim.initStructure(CoordFiles=path), coordinates[0], atol=1e-3)
+        _require(sim.type_list_letter == types, "Structure import changed chromatin types")
     routes.append((pdb_to_ndb(pdb, root / "pdb_roundtrip.ndb"), types))
     spw = ndb_to_spw(ndb, root / "spacewalk.spw")
     # SpaceWalk has no chromatin-type field: its documented import value is NA.

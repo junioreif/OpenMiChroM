@@ -16,7 +16,7 @@ from .exceptions import CNDBIndexError
 from .filters import hdf5_filter_pipeline_supported, normalize_filter_pipeline
 from .index import INDEX_FORMAT, NESTED_NDB_LAYOUT, OPENMICHROM_SIMPLE_LAYOUT
 from .remote import RemoteByteReader
-from .utils import coerce_frame_id, sort_frame_ids, sort_trajectory_names
+from .utils import coerce_frame_id, is_frame_id, sort_frame_ids, sort_trajectory_names
 from .version import metadata_from_attrs
 
 EMBEDDED_INDEX_CACHE_FORMAT = "cndb-stream-embedded-index-cache"
@@ -289,10 +289,10 @@ class EmbeddedIndexProvider:
 
         if self.current_trajectory is None:
             root_children = self.object_index.get("/", {})
-            return sort_frame_ids([name for name in root_children if _is_frame_id(name)])
+            return sort_frame_ids([name for name in root_children if is_frame_id(name)])
         spatial_path = self._spatial_position_path(self.current_trajectory)
         return sort_frame_ids(
-            [name for name in self.object_index.get(spatial_path, {}) if _is_frame_id(name)]
+            [name for name in self.object_index.get(spatial_path, {}) if is_frame_id(name)]
         )
 
     def to_lazy_cndb_index(self) -> dict[str, Any]:
@@ -679,11 +679,6 @@ def _layout_name(layout_class: int) -> str:
     if layout_class == 2:
         return "chunked"
     return f"unknown-{layout_class}"
-
-
-def _is_frame_id(name: str) -> bool:
-    text = str(name)
-    return text.isdigit() or (text.startswith("t_") and text[2:].isdigit())
 
 
 def _json_int(value: Any) -> int | None:

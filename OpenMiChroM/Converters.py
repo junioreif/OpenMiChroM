@@ -27,11 +27,12 @@ import h5py
 import numpy as np
 
 from OpenMiChroM._cndb_stream.exceptions import CNDBFormatError
+from OpenMiChroM._cndb_stream.index import _file_format_metadata
+from OpenMiChroM._cndb_stream.utils import is_frame_id, sort_frame_ids
 from OpenMiChroM._pdb_fields import validate_pdb_fields
 from OpenMiChroM._cndb_stream.version import (
     CNDB_FORMAT_NAME,
     CNDB_FORMAT_VERSION,
-    metadata_from_attrs,
     validate_format_metadata,
 )
 
@@ -377,6 +378,57 @@ def _sequence_override(types, n_beads: int) -> list[str] | None:
     return normalized
 
 
+def _ndb_chain_fields(fields):
+    """Return chain, bead number and the first coordinate column."""
+    if len(fields) >= 12 and len(fields[3]) == 1:
+        # Current CustomReporter historically formatted the chain as
+        # ``A{number:4d}``, which whitespace-splits into two fields.
+        chain_id = f"{fields[3]}{int(fields[4])}"
+        chain_index = int(fields[5])
+        offset = 6
+    elif len(fields) >= 8:
+        chain_id = fields[3]
+        chain_index = int(fields[4])
+        offset = 5
+    else:
+        raise ValueError("too few fields")
+    return chain_id, chain_index, offset
+
+
+def _pdb_atom_fields(line, *, path, line_number):
+    """Prefer fixed columns: the chain ID is optional and coordinates can touch."""
+    try:
+        atom_name = line[12:16].strip()
+        residue_name = line[17:20].strip()
+        pdb_chain = line[21:22].strip()
+        residue_index_text = line[22:26].strip()
+        chain_index = int(residue_index_text) if residue_index_text else None
+        coordinate = np.array(
+            [float(line[30:38]), float(line[38:46]), float(line[46:54])],
+            dtype=np.float64,
+        )
+    except (ValueError, IndexError) as fixed_error:
+        fields = line.split()
+        try:
+            atom_name = fields[2]
+            residue_name = fields[3]
+            if len(fields) >= 9 and not _is_number(fields[4]):
+                pdb_chain = fields[4]
+                chain_index = int(fields[5])
+                coordinate = np.asarray(fields[6:9], dtype=np.float64)
+            else:
+                pdb_chain = ""
+                chain_index = int(fields[4])
+                coordinate = np.asarray(fields[5:8], dtype=np.float64)
+        except (ValueError, IndexError):
+            raise ConverterError(
+                f"Malformed PDB atom record at {path}:{line_number}: {line!r}."
+            ) from fixed_error
+    if coordinate.shape != (3,):
+        raise ConverterError(f"Missing coordinates at {path}:{line_number}.")
+    return atom_name, residue_name, pdb_chain, chain_index, coordinate
+
+
 def _parse_ndb(path: Path) -> TrajectoryData:
     models: list[list[tuple]] = []
     frame_ids: list[int] = []
@@ -421,18 +473,7 @@ def _parse_ndb(path: Path) -> TrajectoryData:
                 current = []
                 current_id = 1 if not models else frame_ids[-1] + 1
             try:
-                if len(fields) >= 12 and len(fields[3]) == 1:
-                    # Current CustomReporter historically formatted the chain as
-                    # ``A{number:4d}``, which whitespace-splits into two fields.
-                    chain_id = f"{fields[3]}{int(fields[4])}"
-                    chain_index = int(fields[5])
-                    offset = 6
-                elif len(fields) >= 11:
-                    chain_id = fields[3]
-                    chain_index = int(fields[4])
-                    offset = 5
-                else:
-                    raise ValueError("too few fields")
+                chain_id, chain_index, offset = _ndb_chain_fields(fields)
                 serial = int(fields[1])
                 kind = _normalize_type(fields[2])
                 x, y, z = (float(fields[offset + index]) for index in range(3))
@@ -549,6 +590,24 @@ def _ndb_text(data: TrajectoryData, *, title: str | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _cndb_frame_names(group: h5py.Group) -> list[str]:
+    """Discover all coordinate datasets; validate shapes before selecting frames."""
+    return sort_frame_ids([
+        name for name in group
+        if is_frame_id(name) and isinstance(group[name], h5py.Dataset)
+    ])
+
+
+def _cndb_type_label(value) -> str:
+    """Decode numeric CNDB codes without changing custom text annotations."""
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        return _normalize_type(value)
+    label = _decode_text(value)
+    if len(label) <= 2 and label.isdecimal():
+        return NUMERIC_TYPES.get(int(label), label)
+    return label
+
+
 def _parse_cndb(
     path: Path,
     *,
@@ -562,38 +621,27 @@ def _parse_cndb(
     except OSError as exc:
         raise CNDBFormatError(f"Could not open {path} as CNDB/HDF5: {exc}") from exc
     with handle:
-        metadata = metadata_from_attrs(handle.attrs)
+        validate_format_metadata(_file_format_metadata(handle), source=str(path))
         header_group = handle.get("Header")
-        if (
-            not metadata["cndb_format"]
-            and isinstance(header_group, h5py.Group)
-        ):
-            metadata = metadata_from_attrs(header_group.attrs)
-        validate_format_metadata(metadata, source=str(path))
         if "types" not in handle or not isinstance(handle["types"], h5py.Dataset):
             raise CNDBFormatError(f"CNDB file {path} is missing the required 'types' dataset.")
         type_values = np.asarray(handle["types"])
         if type_values.ndim != 1:
             raise CNDBFormatError("CNDB 'types' must be a one-dimensional dataset.")
-        types = [_normalize_type(value) for value in type_values]
-        frame_names = sorted(
-            (
-                name
-                for name in handle.keys()
-                if str(name).isdigit() and isinstance(handle[name], h5py.Dataset)
-            ),
-            key=int,
-        )
+        types = [_cndb_type_label(value) for value in type_values]
+        frame_names = _cndb_frame_names(handle)
         if not frame_names:
             raise CNDBFormatError(f"CNDB file {path} contains no numeric coordinate frames.")
         coordinates = []
         for name in frame_names:
-            frame = np.asarray(handle[name], dtype=np.float64)
-            if frame.shape != (len(types), 3):
+            dataset = handle[name]
+            if dataset.shape != (len(types), 3):
                 raise CNDBFormatError(
-                    f"CNDB frame {name!r} has shape {frame.shape}; expected ({len(types)}, 3)."
+                    f"CNDB frame {name!r} has shape {dataset.shape}; expected ({len(types)}, 3)."
                 )
-            coordinates.append(frame)
+            if dataset.dtype.kind not in "fiu":
+                raise CNDBFormatError(f"Invalid coordinate dtype in CNDB frame {name!r}.")
+            coordinates.append(np.asarray(dataset, dtype=np.float64))
 
         def optional_array(name: str):
             return np.asarray(handle[name]) if name in handle else None
@@ -612,6 +660,8 @@ def _parse_cndb(
         )
         intervals = optional_array("_ndb_genomic_intervals")
         if intervals is None:
+            intervals = optional_array("genomic_position")
+        if intervals is None:
             intervals = _generated_intervals(
                 len(types), genomic_start=int(genomic_start), resolution=int(resolution)
             )
@@ -629,7 +679,7 @@ def _parse_cndb(
                 text_metadata[name] = _decode_text(header_group.attrs[name])
     return TrajectoryData(
         coordinates=coordinates,
-        frame_ids=[int(name) for name in frame_names],
+        frame_ids=[int(name.removeprefix("t_")) for name in frame_names],
         types=types,
         chain_ids=chain_ids,
         chain_indices=chain_indices,
@@ -838,33 +888,11 @@ def _parse_pdb(
             if current is None:
                 current = []
                 current_id = 1 if not models else frame_ids[-1] + 1
-            try:
-                atom_name = line[12:16].strip()
-                residue_name = line[17:20].strip()
-                pdb_chain = line[21:22].strip()
-                residue_index_text = line[22:26].strip()
-                chain_index = int(residue_index_text) if residue_index_text else len(current) + 1
-                coordinate = np.array(
-                    [float(line[30:38]), float(line[38:46]), float(line[46:54])],
-                    dtype=np.float64,
-                )
-            except (ValueError, IndexError) as fixed_error:
-                fields = line.split()
-                try:
-                    atom_name = fields[2]
-                    residue_name = fields[3]
-                    if len(fields) >= 9 and not _is_number(fields[4]):
-                        pdb_chain = fields[4]
-                        chain_index = int(fields[5])
-                        coordinate = np.asarray(fields[6:9], dtype=np.float64)
-                    else:
-                        pdb_chain = ""
-                        chain_index = int(fields[4])
-                        coordinate = np.asarray(fields[5:8], dtype=np.float64)
-                except (ValueError, IndexError) as exc:
-                    raise ConverterError(
-                        f"Malformed PDB atom record at {path}:{line_number}: {line!r}."
-                    ) from fixed_error
+            atom_name, residue_name, pdb_chain, chain_index, coordinate = _pdb_atom_fields(
+                line, path=path, line_number=line_number
+            )
+            if chain_index is None:
+                chain_index = len(current) + 1
             kind, ambiguous = _type_from_atom(atom_name, residue_name)
             ambiguous_residue = ambiguous_residue or ambiguous
             resolved_chain = (
