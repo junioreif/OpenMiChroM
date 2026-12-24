@@ -171,8 +171,19 @@ class _CNDBStreamBackend:
     ):
         from OpenMiChroM._cndb_stream import IndexedCNDB
 
-        validate_http_url(h5_url)
-        if index_path is not None or index_url is not None:
+        from ._cndb_stream.http_file import download_url
+        from ._cndb_stream.paged import PagedCNDB
+        from ._cndb_stream.exceptions import MissingEmbeddedIndex
+
+        h5_url = download_url(h5_url)
+        strategy = kwargs.pop("strategy", "auto")
+        if strategy not in ("auto", "paged", "embedded"):
+            raise ValueError("Expected strategy='auto', 'paged' or 'embedded'.")
+        if strategy == "paged" or "frames" in kwargs or "directory_url" in kwargs:
+            if any(v is not None for v in (index_path, index_url, index_cache_path)) or strategy == "embedded":
+                raise ValueError("Paged reads cannot use an external index or embedded cache.")
+            self.traj = PagedCNDB(h5_url, remote=True, trajectory=trajectory, **kwargs)
+        elif index_path is not None or index_url is not None:
             if index_cache_path is not None:
                 raise ValueError(
                     "index_cache_path applies only to embedded indexes and cannot be "
@@ -186,12 +197,15 @@ class _CNDBStreamBackend:
                 **kwargs,
             )
         else:
-            self.traj = IndexedCNDB.from_embedded_index(
-                h5_url=h5_url,
-                trajectory=trajectory,
-                index_cache_path=index_cache_path,
-                **kwargs,
-            )
+            try:
+                self.traj = IndexedCNDB.from_embedded_index(
+                    h5_url=h5_url, trajectory=trajectory, index_cache_path=index_cache_path, **kwargs,
+                )
+            except MissingEmbeddedIndex:
+                if strategy != "auto":
+                    raise
+                self.traj = PagedCNDB(h5_url, remote=True, trajectory=trajectory,
+                                       timeout=kwargs.get("timeout", 30))
 
     @property
     def n_frames(self):
@@ -241,6 +255,12 @@ class _CNDBStreamBackend:
         }
 
 
+class _CNDBLocalPagedBackend(_CNDBStreamBackend):
+    def __init__(self, path, trajectory):
+        from ._cndb_stream.paged import PagedCNDB
+        self.traj = PagedCNDB(path, remote=False, trajectory=trajectory)
+
+
 class _CNDBLocalIndexedBackend(_CNDBStreamBackend):
     """Thin adapter around the internal indexed reader for local nested files."""
 
@@ -273,6 +293,7 @@ class cndbTools:
         self.format_name = None
         self.format_version = None
         self.format_status = None
+        self.indexed = False
         self.closed = False
         self.genomic_positions = None
         self.types = []
@@ -329,7 +350,11 @@ class cndbTools:
             index_url=index_url,
             **kwargs,
         )
-        tool._load_backend_metadata(is_remote=True)
+        try:
+            tool._load_backend_metadata(is_remote=True)
+        except BaseException:
+            tool.close()
+            raise
         return tool
 
     def _set_types(self, values):
@@ -353,6 +378,8 @@ class cndbTools:
         self.current_trajectory = backend.current_trajectory
         self.genomic_positions = backend.genomic_positions
         self._set_format_metadata(getattr(backend, "format_metadata", {}))
+        self.indexed = getattr(getattr(backend, "traj", None), "indexed",
+                               is_remote or (isinstance(backend, _CNDBLocalIndexedBackend) and self.indexed))
 
     @classmethod
     def open(
@@ -370,10 +397,8 @@ class cndbTools:
         R"""
         Open a local or remote structural trajectory file.
 
-        This is a conservative routing layer. Local CNDB files continue to use
-        the existing ``load()`` implementation. Remote HDF5/CNDB/SW files use
-        streaming only when an embedded index and direct coordinate byte reads
-        are detected. Non-indexed remote HDF5 files are rejected by default.
+        Remote HDF5 files use strict HTTP ranges with or without an index.
+        Supply ``frames=[...]`` to open a view of selected remote frame IDs.
         Set ``allow_download=True`` with ``max_download_size_mb`` to explicitly
         download a small remote file and open it locally.
         """
@@ -397,23 +422,25 @@ class cndbTools:
         if kind == "remote" and any(kwargs.get(key) is not None for key in ("index_path", "index_url")):
             return cls.from_remote(source, trajectory=trajectory, index_cache_path=index_cache_path, **stream_kwargs)
         if kind == "local" and (index_cache_path is not None or any(
-            kwargs.get(key) is not None for key in ("index_path", "index_url")
+            kwargs.get(key) is not None for key in ("index_path", "index_url", "directory_url")
         )):
             raise ValueError("Remote index options cannot be used with a local path.")
+        if kind == "remote":
+            from ._cndb_stream.http_file import download_url
+            from ._cndb_stream.exceptions import RangeRequestUnsupportedError, RemoteAccessError
+            source = download_url(source)
+            if index_cache_path is None and not any(
+                k in stream_kwargs for k in ("fetch_size", "cache_size", "use_index_cache")
+            ):
+                stream_kwargs.setdefault("strategy", "paged")
+            try:
+                return cls.from_remote(source, trajectory=trajectory,
+                                       index_cache_path=index_cache_path, **stream_kwargs)
+            except (RangeRequestUnsupportedError, RemoteAccessError) as exc:
+                if not allow_download:
+                    raise ValueError(f"Remote structural file cannot be streamed safely: {exc}") from exc
         info = detect_structural_file(source, **detect_kwargs)
         if info.is_remote:
-            if info.detected_hdf5 and info.has_embedded_index and info.direct_streaming_supported:
-                return cls.from_remote(
-                    h5_url=source,
-                    trajectory=trajectory,
-                    index_cache_path=index_cache_path,
-                    **stream_kwargs,
-                )
-            if allow_remote_without_index:
-                raise ValueError(
-                    "Remote fallback reading is not implemented yet. The file was detected "
-                    f"as file_type={info.file_type!r}, layout={info.layout!r}."
-                )
             if allow_download:
                 tmp = None
                 if download_cache_path is None:
@@ -520,7 +547,16 @@ class cndbTools:
                 self.cndb = h5py.File(path, "r")
             except (OSError, ValueError) as exc:
                 raise CNDBFormatError(f"Could not open {path} as a CNDB/HDF5 file: {exc}") from exc
-            if not any(str(key).isdigit() for key in self.cndb) and any(
+            from ._cndb_stream.index import _file_format_metadata
+            from ._cndb_stream.layout import packed
+            self.indexed = "_index" in self.cndb
+            version = _file_format_metadata(self.cndb)
+            if packed(version) or str(version["cndb_format_version"]).startswith("2.1") or "_cndb_offsets" in self.cndb:
+                self.cndb.close()
+                self.cndb = None
+                self._stream_backend = _CNDBLocalPagedBackend(path, trajectory)
+                self._load_backend_metadata(is_remote=False)
+            elif not any(str(key).isdigit() for key in self.cndb) and any(
                 isinstance(group, h5py.Group) and "spatial_position" in group
                 for group in self.cndb.values()
             ):
@@ -599,6 +635,18 @@ class cndbTools:
         self.close()
     
     
+
+    @staticmethod
+    def build_remote_index(source, output, *, trajectory, timeout=30):
+        """Extract a 2.1 directory for one trajectory from a legacy indexed URL."""
+        from ._cndb_stream.paged import build_remote_index
+        return build_remote_index(source, output, trajectory=trajectory, timeout=timeout)
+
+    @staticmethod
+    def repack(source, output, *, version, compression=True):
+        """Create a verified local 2.1 or 3.0 CNDB copy, never replacing an existing file."""
+        from ._cndb_stream.repack import repack_cndb
+        return repack_cndb(source, output, version=version, compression=compression)
 
     @staticmethod
     def convert(source=None, output=None, *, input_path=None, output_path=None, **kwargs):

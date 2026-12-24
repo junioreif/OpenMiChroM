@@ -978,7 +978,7 @@ The implementation enforces several safety rules:
 - Remote HDF5 byte reads require ``206 Partial Content``.
 - ``200 OK`` to a Range request raises ``RangeRequestUnsupportedError``.
 - ``StrictRangeFile.read(size=-1)`` is intentionally disabled.
-- Remote non-indexed HDF5 files are rejected by default.
+- The paged reader supports remote non-indexed HDF5 with strict HTTP ranges.
 - Download fallback is opt-in and size-limited.
 - Unsupported HDF5 layouts or filters raise errors rather than returning
   potentially wrong data.

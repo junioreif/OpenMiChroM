@@ -4,9 +4,9 @@ Structural file I/O: practical limits
 Local reading and remote streaming have different requirements. A readable
 local HDF5 file is not necessarily streamable from its public URL.
 
-* For direct HTTP access the server must honor byte-range requests. An
-  embedded object index or compatible sidecar must describe the selected
-  trajectory. When a host ignores Range, download the file explicitly if you
+* For direct HTTP access the server must honor byte-range requests. The
+  paged reader accepts files without an embedded index. Listing all names in
+  a large group can be slow. When a host ignores Range, download the file explicitly if you
   have enough disk space and then open it locally.
 * Contiguous, uncompressed coordinate datasets allow exact byte-range reads.
   Chunked datasets may require entire chunks even for a single selected bead.

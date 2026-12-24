@@ -371,9 +371,19 @@ def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
                stop=None, max_frames=None, max_memory_mb=512, allow_large=False) -> StructureTrajectory:
     """Plan and budget the selected arrays before reading coordinate payloads."""
     with h5py.File(path, "r") as h5:
-        validate_format_metadata(_file_format_metadata(h5), source=str(path))
+        from OpenMiChroM._cndb_stream.layout import Layout, packed, trajectory_names
+        meta = validate_format_metadata(_file_format_metadata(h5), source=str(path))
+        cube = None
         simple_frames = _root_frame_ids(h5)
-        if simple_frames:
+        if packed(meta):
+            names = trajectory_names(h5, True)
+            if not names and trajectory is not None:
+                raise ValueError("Root coordinates have no named trajectory.")
+            title = _select_trajectory(names, trajectory) if names else path.stem
+            group = h5[title] if names else h5
+            cube = Layout(group, True)
+            frame_ids = cube.ids
+        elif simple_frames:
             group, spatial, frame_ids, title = h5, h5, simple_frames, path.stem
         else:
             trajectory_names = _nested_trajectory_names(h5)
@@ -386,11 +396,12 @@ def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
             title = selected
         if not frame_ids or len({_model_number(key) for key in frame_ids}) != len(frame_ids):
             raise ValueError("HDF5 coordinate models must have unique numeric identifiers.")
-        n_beads = spatial[frame_ids[0]].shape[0]
-        for frame_id in frame_ids:
-            dataset = spatial[frame_id]
-            if dataset.shape != (n_beads, 3) or dataset.dtype.kind not in "fiu":
-                raise ValueError(f"Invalid coordinate shape or dtype in HDF5 frame {frame_id!r}.")
+        n_beads = cube.n if cube else spatial[frame_ids[0]].shape[0]
+        if not cube:
+            for frame_id in frame_ids:
+                dataset = spatial[frame_id]
+                if dataset.shape != (n_beads, 3) or dataset.dtype.kind not in "fiu":
+                    raise ValueError(f"Invalid coordinate shape or dtype in HDF5 frame {frame_id!r}.")
         selected_ids = _normalize_frame_selection(frame_ids, frames)
         if max_frames is not None:
             if int(max_frames) < 0:
@@ -492,7 +503,8 @@ def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
         _check_memory_bytes(coordinate_bytes + _estimated_payload_bytes(result),
                             max_memory_mb=max_memory_mb, allow_large=allow_large)
         result.frames = OrderedDict(
-            (frame_id, spatial[frame_id].astype(np.float32)[begin:end, :])
+            (frame_id, cube.read(frame_id, begin, end, np.float32) if cube else
+             spatial[frame_id].astype(np.float32)[begin:end, :])
             for frame_id in selected_ids
         )
         return result

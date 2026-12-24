@@ -584,11 +584,15 @@ def _parse_cndb(
             ),
             key=int,
         )
+        from OpenMiChroM._cndb_stream.layout import Layout, packed
+        cube = Layout(handle, True) if packed(metadata) else None
+        if cube:
+            frame_names = cube.ids
         if not frame_names:
             raise CNDBFormatError(f"CNDB file {path} contains no numeric coordinate frames.")
         coordinates = []
         for name in frame_names:
-            frame = np.asarray(handle[name], dtype=np.float64)
+            frame = np.asarray(cube.read(name) if cube else handle[name], dtype=np.float64)
             if frame.shape != (len(types), 3):
                 raise CNDBFormatError(
                     f"CNDB frame {name!r} has shape {frame.shape}; expected ({len(types)}, 3)."
@@ -629,7 +633,7 @@ def _parse_cndb(
                 text_metadata[name] = _decode_text(header_group.attrs[name])
     return TrajectoryData(
         coordinates=coordinates,
-        frame_ids=[int(name) for name in frame_names],
+        frame_ids=[int(name.removeprefix("t_")) for name in frame_names],
         types=types,
         chain_ids=chain_ids,
         chain_indices=chain_indices,

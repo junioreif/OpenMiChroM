@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from .exceptions import CNDBIndexError
+from .exceptions import CNDBIndexError, MissingEmbeddedIndex
 from .filters import hdf5_filter_pipeline_supported, normalize_filter_pipeline
 from .index import INDEX_FORMAT, NESTED_NDB_LAYOUT, OPENMICHROM_SIMPLE_LAYOUT
 from .remote import RemoteByteReader
@@ -566,7 +566,7 @@ def read_embedded_object_index(h5_probe: Any, range_file: BufferedStrictRangeFil
     if object_offset is None:
         object_offset = h5_probe._links.get("_index")
     if object_offset is None:
-        raise CNDBIndexError(
+        raise MissingEmbeddedIndex(
             "Remote file does not expose an embedded '_index_offset' attribute or '_index' link."
         )
 

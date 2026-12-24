@@ -1,0 +1,489 @@
+{
+  "description": "Cold client comparison, macOS arm64, 2026-12-23. Two completed runs per source per method. One earlier dropped connection on ENCFF837YND was restarted; failed attempt excluded. Network, system and endpoint caches uncontrolled. The embedded baseline uses OpenMiChroM 0906cae's legacy code path without a disk cache.",
+  "methods": {
+    "original-embedded": "Live ENCODE input with full embedded index (legacy reader).",
+    "original-paged": "Live ENCODE input with full embedded index via paged reader.",
+    "original-selected": "Live ENCODE input, open the eight specified IDs, no global index.",
+    "loopback-directory-live-archive": "2.1 directory over localhost HTTP; original trajectory over HTTPS from ENCODE. build_s is a separate one-time cost per file, not included in first_s.",
+    "loopback-2.1": "Converted eight-frame sample, localhost HTTP only.",
+    "loopback-3.0": "Converted eight-frame sample, localhost HTTP only."
+  },
+  "metric": "first_s includes open_s (index and annotations) and first coordinate read. reads_s follows frames. All eight frames compared byte for byte with original-embedded, and types and genomic positions checked. No original data distributed.",
+  "trajectory": "replica1_chr1",
+  "frames": [
+    7312,
+    1,
+    9999,
+    427,
+    5023,
+    10,
+    100,
+    1000
+  ],
+  "runs": [
+    {
+      "accession": "ENCFF161DID",
+      "method": "original-embedded",
+      "open_s": 42.353353,
+      "first_s": 43.45749,
+      "open_bytes": 26574310,
+      "reads_s": [
+        1.104137,
+        0.421029,
+        0.815124,
+        0.936083,
+        0.763208,
+        0.664329,
+        0.674089,
+        0.743758
+      ],
+      "total_bytes": 27117926,
+      "frames": 9999
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "original-paged",
+      "open_s": 19.654988,
+      "first_s": 20.164991,
+      "open_bytes": 26291916,
+      "reads_s": [
+        0.510002,
+        0.119341,
+        0.674926,
+        0.661274,
+        0.640718,
+        0.20675,
+        0.221735,
+        0.268654
+      ],
+      "total_bytes": 27294284,
+      "frames": 9999
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "original-selected",
+      "open_s": 4.156016,
+      "first_s": 4.374936,
+      "open_bytes": 1067934,
+      "reads_s": [
+        0.218921,
+        0.101542,
+        0.222517,
+        0.243262,
+        0.135618,
+        0.208946,
+        0.212736,
+        0.243491
+      ],
+      "total_bytes": 1742622,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "original-embedded",
+      "open_s": 43.78071,
+      "first_s": 44.787127,
+      "open_bytes": 26574310,
+      "reads_s": [
+        1.006417,
+        0.359998,
+        0.821716,
+        0.788925,
+        0.780556,
+        0.653891,
+        0.744513,
+        0.791393
+      ],
+      "total_bytes": 27117926,
+      "frames": 9999
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "original-paged",
+      "open_s": 19.89926,
+      "first_s": 20.445198,
+      "open_bytes": 26291916,
+      "reads_s": [
+        0.545937,
+        0.103629,
+        0.747882,
+        0.751875,
+        0.709642,
+        0.21982,
+        0.216003,
+        0.274369
+      ],
+      "total_bytes": 27294284,
+      "frames": 9999
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "original-selected",
+      "open_s": 4.603121,
+      "first_s": 4.814307,
+      "open_bytes": 1067934,
+      "reads_s": [
+        0.211185,
+        0.118225,
+        0.204102,
+        0.294233,
+        0.119659,
+        0.222441,
+        0.217597,
+        0.27815
+      ],
+      "total_bytes": 1742622,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "loopback-2.1",
+      "open_s": 0.012291,
+      "first_s": 0.01362,
+      "open_bytes": 205632,
+      "reads_s": [
+        0.001329,
+        0.001171,
+        0.001111,
+        0.001415,
+        0.001522,
+        0.001211,
+        0.001289,
+        0.001102
+      ],
+      "total_bytes": 683712,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "loopback-2.1",
+      "open_s": 0.007977,
+      "first_s": 0.009904,
+      "open_bytes": 205632,
+      "reads_s": [
+        0.001926,
+        0.001493,
+        0.001188,
+        0.001176,
+        0.00105,
+        0.001395,
+        0.001637,
+        0.00138
+      ],
+      "total_bytes": 683712,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "loopback-3.0",
+      "open_s": 0.010935,
+      "first_s": 0.013762,
+      "open_bytes": 180026,
+      "reads_s": [
+        0.002827,
+        0.001516,
+        0.001455,
+        0.001058,
+        0.001118,
+        0.001013,
+        0.001433,
+        0.001417
+      ],
+      "total_bytes": 603340,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "loopback-3.0",
+      "open_s": 0.008618,
+      "first_s": 0.010851,
+      "open_bytes": 180026,
+      "reads_s": [
+        0.002233,
+        0.001124,
+        0.001086,
+        0.001026,
+        0.001204,
+        0.001361,
+        0.000971,
+        0.001179
+      ],
+      "total_bytes": 603340,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "loopback-directory-live-archive",
+      "open_s": 2.747566,
+      "first_s": 3.277033,
+      "open_bytes": 781958,
+      "reads_s": [
+        0.529468,
+        0.09605,
+        0.701458,
+        0.645141,
+        0.757369,
+        0.220451,
+        0.212366,
+        0.266449
+      ],
+      "total_bytes": 1784326,
+      "frames": 9999,
+      "build_s": 5.838718,
+      "directory_bytes": 41704
+    },
+    {
+      "accession": "ENCFF161DID",
+      "method": "loopback-directory-live-archive",
+      "open_s": 2.698422,
+      "first_s": 3.178095,
+      "open_bytes": 781958,
+      "reads_s": [
+        0.479673,
+        0.096343,
+        0.65159,
+        0.50775,
+        0.683675,
+        0.212683,
+        0.218163,
+        0.246747
+      ],
+      "total_bytes": 1784326,
+      "frames": 9999,
+      "build_s": 5.838718,
+      "directory_bytes": 41704
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "original-embedded",
+      "open_s": 42.282942,
+      "first_s": 43.366754,
+      "open_bytes": 26526438,
+      "reads_s": [
+        1.083812,
+        0.381438,
+        0.775411,
+        0.833748,
+        0.751406,
+        0.83355,
+        0.793432,
+        0.789116
+      ],
+      "total_bytes": 27070054,
+      "frames": 9999
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "original-paged",
+      "open_s": 6.537131,
+      "first_s": 7.069673,
+      "open_bytes": 26276349,
+      "reads_s": [
+        0.532542,
+        0.100431,
+        0.797623,
+        0.62902,
+        0.751223,
+        0.207695,
+        0.209762,
+        0.28698
+      ],
+      "total_bytes": 27278717,
+      "frames": 9999
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "original-selected",
+      "open_s": 4.284947,
+      "first_s": 4.490812,
+      "open_bytes": 1108455,
+      "reads_s": [
+        0.205865,
+        0.110315,
+        0.242738,
+        0.231299,
+        0.103295,
+        0.205042,
+        0.233349,
+        0.221993
+      ],
+      "total_bytes": 1783143,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "original-embedded",
+      "open_s": 46.748088,
+      "first_s": 47.752221,
+      "open_bytes": 26526438,
+      "reads_s": [
+        1.004134,
+        0.371297,
+        1.670745,
+        0.734313,
+        0.730521,
+        0.665301,
+        0.635355,
+        0.828462
+      ],
+      "total_bytes": 27070054,
+      "frames": 9999
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "original-paged",
+      "open_s": 8.138576,
+      "first_s": 8.566129,
+      "open_bytes": 26276349,
+      "reads_s": [
+        0.427553,
+        0.108592,
+        0.623536,
+        0.556422,
+        0.63213,
+        0.208095,
+        0.201557,
+        0.27892
+      ],
+      "total_bytes": 27278717,
+      "frames": 9999
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "original-selected",
+      "open_s": 4.77739,
+      "first_s": 4.991771,
+      "open_bytes": 1108455,
+      "reads_s": [
+        0.214382,
+        0.113559,
+        0.216343,
+        0.226071,
+        0.110231,
+        0.219581,
+        0.234108,
+        0.226256
+      ],
+      "total_bytes": 1783143,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "loopback-2.1",
+      "open_s": 0.012578,
+      "first_s": 0.014136,
+      "open_bytes": 205632,
+      "reads_s": [
+        0.001559,
+        0.001017,
+        0.001036,
+        0.000997,
+        0.000908,
+        0.000924,
+        0.001015,
+        0.001106
+      ],
+      "total_bytes": 683712,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "loopback-2.1",
+      "open_s": 0.057681,
+      "first_s": 0.059442,
+      "open_bytes": 205632,
+      "reads_s": [
+        0.001761,
+        0.001678,
+        0.001672,
+        0.00151,
+        0.001548,
+        0.001324,
+        0.001155,
+        0.001126
+      ],
+      "total_bytes": 683712,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "loopback-3.0",
+      "open_s": 0.016711,
+      "first_s": 0.019784,
+      "open_bytes": 179968,
+      "reads_s": [
+        0.003073,
+        0.001359,
+        0.001325,
+        0.001354,
+        0.001482,
+        0.001413,
+        0.001299,
+        0.001227
+      ],
+      "total_bytes": 603224,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "loopback-3.0",
+      "open_s": 0.012388,
+      "first_s": 0.01538,
+      "open_bytes": 179968,
+      "reads_s": [
+        0.002992,
+        0.001461,
+        0.001306,
+        0.001242,
+        0.001361,
+        0.00138,
+        0.001429,
+        0.001256
+      ],
+      "total_bytes": 603224,
+      "frames": 8
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "loopback-directory-live-archive",
+      "open_s": 2.841403,
+      "first_s": 3.282923,
+      "open_bytes": 822479,
+      "reads_s": [
+        0.44152,
+        0.110893,
+        0.619808,
+        0.485685,
+        0.676999,
+        0.273891,
+        0.283599,
+        0.281813
+      ],
+      "total_bytes": 1824847,
+      "frames": 9999,
+      "build_s": 8.339992,
+      "directory_bytes": 41704
+    },
+    {
+      "accession": "ENCFF837YND",
+      "method": "loopback-directory-live-archive",
+      "open_s": 3.234683,
+      "first_s": 3.766734,
+      "open_bytes": 822479,
+      "reads_s": [
+        0.532051,
+        0.165117,
+        0.713317,
+        0.623684,
+        0.825505,
+        0.306113,
+        0.231429,
+        0.25595
+      ],
+      "total_bytes": 1824847,
+      "frames": 9999,
+      "build_s": 8.339992,
+      "directory_bytes": 41704
+    }
+  ]
+}

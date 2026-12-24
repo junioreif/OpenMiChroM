@@ -179,14 +179,12 @@ Supported conversions in this initial layer:
 Limitations
 -----------
 
-- Direct remote coordinate streaming requires an embedded index and
-  ``(n_beads, 3)`` coordinate datasets.
+- Remote CNDB reads support numeric frames and packed 3.0 arrays.
 - Contiguous, uncompressed datasets are the fastest exact-byte path.
 - Chunked uncompressed and gzip-compressed datasets may read whole intersecting
   chunks and report coordinate overfetch. Gzip with shuffle and Fletcher32 is
   tested.
-- Remote non-indexed HDF5 files are rejected by default rather than streamed
-  unsafely.
+- The paged reader can query the HDF5 directory without an embedded index.
 - Converters are local-file only and do not download remote files.
 - PDB conversion is intentionally simple and uses residue names as approximate
   bead type labels. PDB output exposes simple atom/residue/chain/element

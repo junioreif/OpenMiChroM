@@ -28,6 +28,89 @@ are followed only to another valid HTTP(S) URL. Short responses, missing files,
 bad indexes, corrupt layouts, invalid frames, and unsupported versions raise
 specific exceptions from ``OpenMiChroM._cndb_stream``.
 
+Opening large files
+===================
+
+Use ``CndbTools.open`` for automatic local or HTTP access. Pass a trajectory
+name for a file with multiple chromosomes or replicas. Choose frames by their
+stored IDs, not by their position in a list.
+
+.. code-block:: python
+
+   from OpenMiChroM import CndbTools
+
+   url = ("https://encode-public.s3.amazonaws.com/2023/02/02/"
+          "7f75d816-342a-4b49-adbd-aaa499dc5201/ENCFF161DID.cndb")
+   with CndbTools.open(url, trajectory="replica1_chr1") as reader:
+       print(reader.format_version, reader.indexed, reader.Nframes)
+       xyz = reader.xyz(frames=[7312, 1, 9999], beadSelection=range(100))
+
+If you already know the IDs, pass ``frames=[7312, 1, 9999]`` **when opening**
+the URL. For numeric-frame archives this skips downloading the global index.
+The returned view lists only those frames in numeric order; pass the IDs
+again to ``xyz`` for a specific order. In paged mode, a named remote trajectory
+is opened without enumerating unrelated groups. On old files with no index,
+listing every frame may require many HTTP requests.
+
+The paged reader uses a persistent HTTP connection and caches HDF5 pages in
+memory. ``stream_stats()["bytes_read"]`` measures response payloads, including
+pages fetched for metadata. Pages can contain parts of other datasets.
+Index bytes include the frame directory lookup; chunked reads can fetch
+whole blocks. The legacy ``from_remote`` constructor with
+``strategy="embedded"`` or an explicit index cache keeps the original reader.
+
+For public Dropbox, Google Drive and OneDrive links, the client recognizes
+common file-sharing URLs and requests the download endpoint. A provider may
+instead return a login, quota or confirmation page. In that case supply a
+direct, authorized download URL that returns HTTP 206 or download locally.
+The reader does not log in, bypass access controls or refresh expired links.
+Do not share signed URLs or cache files containing them.
+
+Experimental CNDB layouts
+==========================
+
+Create a separate, verified copy. The simulation reporter defaults do not
+change. Both outputs below require new file names:
+
+.. code-block:: python
+
+   CndbTools.repack("run.cndb", "run-2.1.cndb", version="2.1")
+   CndbTools.repack("run.cndb", "run-3.cndb", version="3.0")
+
+* **2.1** keeps the individual frame datasets and adds a compressed
+  ``_cndb_offsets`` table per trajectory (or at the root). Its two uint64
+  columns store the numeric frame ID and the HDF5 object header address,
+  not a coordinate byte address. The reader uses IDs to open named datasets.
+  Rebuild the table after any changes. This is not a Jim Robinson ``/_index``.
+* **3.0** replaces those datasets with ``coordinates[frame, bead, xyz]``
+  and an increasing int64 ``frame_ids`` vector. A chunk spans one frame and
+  up to 8,192 beads. Gzip and shuffle are enabled unless ``compression=False``.
+  In both layouts the optional ``prefix`` attribute on the ID table preserves
+  ``t_`` labels. Older readers that expect individual datasets need an update.
+
+Repacking verifies frame IDs, shape, dtype and every coordinate byte before
+publishing a new local file. It requires consistently labeled float32 or
+float64 frames, rejects unsupported per-frame attributes when packing and
+does not interpolate missing coordinates. For a directory, run
+``python scripts/stage_cndb.py INPUT NEW_OUTPUT --version 3.0`` from a
+checkout. Inspect the inventory, then add ``--write`` to stage copies and a
+manifest. Check failures before considering a migration.
+
+For a remote legacy archive with an embedded index and a strong ETag,
+``CndbTools.build_remote_index(url, "chr1.cndi", trajectory="replica1_chr1")``
+extracts a compact per-trajectory directory once. Serve that file on a
+range-capable server, then pass its URL as ``directory_url`` to
+``CndbTools.open`` along with the original URL and trajectory. The client
+checks file size, ETag and trajectory before using the directory. This
+optional extension is specific to the Python reader.
+
+Run ``PYTHONPATH=. python scripts/benchmark_cndb_next.py NEW_FOLDER --repeat 2``
+from a checkout with the test dependencies. Repeat with the same folder and
+``--directories`` to compare an HTTP directory served on loopback with live
+coordinates. The test times opening through receipt of the first requested
+frame without a persistent cache. Repacked eight-frame copies use loopback
+only. Do not compare their latencies with public internet measurements.
+
 Format metadata
 ===============
 
@@ -48,6 +131,7 @@ The reader checks the file-format version before loading coordinates:
   ``format_name="OpenMiChroM-CNDB"`` and ``format_version="2.0"``.
   The reporter can embed an index for HTTP range reads; close it to finalize
   the index before sharing the file. See :doc:`/Tutorials/write_indexed_cndb`.
+* 3.x files require packed coordinates and explicit frame IDs.
 * Malformed versions, unknown format markers, and future major versions fail
   before coordinate data is returned.
 

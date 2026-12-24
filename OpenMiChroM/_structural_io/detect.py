@@ -43,8 +43,9 @@ def detect_structural_file(
 
     source = str(path_or_url)
     if _is_url(source):
+        from OpenMiChroM._cndb_stream.http_file import download_url
         return _detect_remote(
-            source,
+            download_url(source),
             timeout=timeout,
             sample_size=sample_size,
             verify_ssl=verify_ssl,
@@ -101,7 +102,20 @@ def _detect_remote(
         if info.file_type == "unknown":
             info.file_type = "hdf5"
         if info.range_supported is True:
-            _inspect_remote_embedded_hdf5(url, info, timeout=timeout)
+            from OpenMiChroM._cndb_stream.http_file import RangeFile
+            from OpenMiChroM._cndb_stream.layout import child
+            from OpenMiChroM._cndb_stream.index import _file_format_metadata
+            try:
+                with RangeFile(url, timeout) as stream, h5py.File(stream, "r") as h5:
+                    if "Header" in h5:
+                        child(h5, "Header")
+                    info.format_version = _file_format_metadata(h5)["cndb_format_version"]
+                    if "_index" in h5 and not str(info.format_version).startswith(("2.1", "3")):
+                        _inspect_remote_embedded_hdf5(url, info, timeout=timeout)
+                    else:
+                        _inspect_directory(h5, info)
+            except Exception as exc:
+                info.notes.append(f"CNDB inspection failed: {exc}")
         else:
             info.notes.append(
                 "Remote HDF5 file did not return 206 Partial Content to a Range "
@@ -123,10 +137,7 @@ def _detect_remote(
         )
 
     if info.is_remote and info.detected_hdf5 and not info.has_embedded_index:
-        info.notes.append(
-            "No embedded index was detected. Direct remote frame streaming is not "
-            "available unless an index exists or the file is downloaded/indexed locally."
-        )
+        info.notes.append("No embedded index detected; CNDB can use the HDF5 directory.")
 
     return info
 
@@ -200,7 +211,31 @@ def _inspect_local_hdf5(path: Path, info: StructuralFileInfo) -> None:
         info.notes.append(f"Could not inspect local HDF5 structure: {exc}")
 
 
+def _inspect_directory(h5, info):
+    from OpenMiChroM._cndb_stream.layout import Layout, packed, trajectory_names
+    cube = packed({"cndb_format_version": info.format_version})
+    names = trajectory_names(h5, cube)
+    group = h5[names[0]] if names else h5
+    layout = Layout(group, cube)
+    info.has_embedded_index = "_index" in h5 or layout.table is not None
+    info.layout = ("cndb-packed-v3" if cube else "cndb-indexed-v2.1" if layout.table is not None
+                   else "nested-ndb-swb" if names else "openmichrom-simple-cndb")
+    info.file_type = "cndb"
+    info.trajectories = names
+    first = layout.cube if cube else layout.dataset(layout.ids[0])
+    _record_dataset_info(first, info)
+    info.coordinate_paths = [first.name]
+    info.frame_count = len(layout.ids)
+    info.bead_count = layout.n
+    info.direct_streaming_supported = hdf5_filter_pipeline_supported(info.filters)
+
+
 def _inspect_h5py_layout(h5: h5py.File, info: StructuralFileInfo) -> None:
+    from OpenMiChroM._cndb_stream.index import _file_format_metadata
+    info.format_version = _file_format_metadata(h5)["cndb_format_version"]
+    if str(info.format_version).startswith(("2.1", "3.")) or "_cndb_offsets" in h5:
+        _inspect_directory(h5, info)
+        return
     simple_frames = _simple_frame_names(h5)
     nested = _nested_trajectory_names(h5)
 

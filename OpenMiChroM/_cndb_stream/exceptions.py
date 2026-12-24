@@ -9,6 +9,10 @@ class CNDBIndexError(CNDBStreamError):
     """Raised when an index is missing, invalid, or incompatible."""
 
 
+class MissingEmbeddedIndex(CNDBIndexError):
+    """The archive has no legacy object map; try its HDF5 directory instead."""
+
+
 class CNDBFormatError(CNDBStreamError):
     """Raised when a CNDB file or its format metadata is invalid."""
 

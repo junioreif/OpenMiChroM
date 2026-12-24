@@ -15,6 +15,7 @@ class StructuralFileInfo:
     file_type: str = "unknown"
     layout: str = "unknown"
     has_embedded_index: bool = False
+    format_version: str | None = None
     range_supported: bool | None = None
     direct_streaming_supported: bool = False
     trajectories: list[str] = field(default_factory=list)
