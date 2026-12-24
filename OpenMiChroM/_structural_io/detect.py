@@ -11,16 +11,7 @@ from urllib.request import Request, urlopen
 
 import h5py
 
-from OpenMiChroM._cndb_stream.embedded import (
-    BufferedStrictRangeFile,
-    StrictRangeFile,
-    load_pyfive_file_class,
-    read_embedded_object_index,
-)
-from OpenMiChroM._cndb_stream.filters import (
-    hdf5_filter_pipeline_supported,
-    normalize_filter_pipeline,
-)
+from OpenMiChroM._cndb_stream.filters import hdf5_filter_pipeline_supported
 from OpenMiChroM._cndb_stream.utils import sort_trajectory_names
 
 from .formats import StructuralFileInfo
@@ -111,7 +102,7 @@ def _detect_remote(
                         child(h5, "Header")
                     info.format_version = _file_format_metadata(h5)["cndb_format_version"]
                     if "_index" in h5 and not str(info.format_version).startswith(("2.1", "3")):
-                        _inspect_remote_embedded_hdf5(url, info, timeout=timeout)
+                        _inspect_remote_embedded_hdf5(h5, stream, info)
                     else:
                         _inspect_directory(h5, info)
             except Exception as exc:
@@ -279,18 +270,10 @@ def _inspect_h5py_layout(h5: h5py.File, info: StructuralFileInfo) -> None:
         info.direct_streaming_supported = bool(info.has_embedded_index or not info.is_remote)
 
 
-def _inspect_remote_embedded_hdf5(url: str, info: StructuralFileInfo, *, timeout: float) -> None:
-    try:
-        file_cls = load_pyfive_file_class()
-        raw_file = StrictRangeFile(url, timeout=timeout)
-        range_file = BufferedStrictRangeFile(raw_file)
-        probe_h5 = file_cls(range_file, index={"__dummy__": {}})
-        embedded = read_embedded_object_index(probe_h5, range_file)
-        object_index = embedded["index"]
-        indexed_h5 = file_cls(range_file, index=object_index)
-    except Exception as exc:
-        info.notes.append(f"Embedded-index inspection failed: {exc}")
-        return
+def _inspect_remote_embedded_hdf5(h5, stream, info):
+    from OpenMiChroM._cndb_stream.paged import object_map
+    from OpenMiChroM._cndb_stream.layout import child
+    object_index = object_map(h5, stream)
 
     info.has_embedded_index = True
     root_children = object_index.get("/", {})
@@ -325,39 +308,15 @@ def _inspect_remote_embedded_hdf5(url: str, info: StructuralFileInfo, *, timeout
         info.layout = "unknown-hdf5"
 
     if info.coordinate_paths:
-        _inspect_pyfive_dataset(indexed_h5, info.coordinate_paths[0], info)
+        dataset = h5
+        for key in info.coordinate_paths[0].lstrip("/").split("/"):
+            if key in ("", ".", ".."):
+                raise ValueError("Invalid coordinate path.")
+            dataset = child(dataset, key)
+        _record_dataset_info(dataset, info)
     info.notes.append(
         f"Embedded index contains {len(object_index)} indexed HDF5 object paths."
     )
-
-
-def _inspect_pyfive_dataset(h5: Any, path: str, info: StructuralFileInfo) -> None:
-    try:
-        dataset = h5[path]
-        shape = [int(dim) for dim in dataset.shape]
-        info.bead_count = int(shape[0]) if shape else None
-        info.dtype = dataset.dtype.name
-        info.compression = dataset.compression
-        info.filters = normalize_filter_pipeline(getattr(dataset, "filter_pipeline", None))
-        info.chunks = [int(dim) for dim in dataset.chunks] if dataset.chunks is not None else None
-        layout = _layout_name(dataset.id.layout_class)
-        data_offset = getattr(dataset.id, "data_offset", None)
-        contiguous_supported = (
-            layout == "contiguous"
-            and info.compression is None
-            and data_offset is not None
-            and len(shape) == 2
-            and shape[1] == 3
-        )
-        chunked_supported = (
-            layout == "chunked"
-            and len(shape) == 2
-            and shape[1] == 3
-            and hdf5_filter_pipeline_supported(info.filters)
-        )
-        info.direct_streaming_supported = bool(contiguous_supported or chunked_supported)
-    except Exception as exc:
-        info.notes.append(f"First coordinate dataset inspection failed: {exc}")
 
 
 def _classify_sample(info: StructuralFileInfo, sample: bytes) -> None:
@@ -498,16 +457,6 @@ def _sorted_frame_names(names: list[str]) -> list[str]:
         return int(text), text
 
     return sorted(names, key=key)
-
-
-def _layout_name(layout_class: int) -> str:
-    if layout_class == 0:
-        return "compact"
-    if layout_class == 1:
-        return "contiguous"
-    if layout_class == 2:
-        return "chunked"
-    return f"unknown-{layout_class}"
 
 
 def _file_type_from_extension(source: str) -> str:

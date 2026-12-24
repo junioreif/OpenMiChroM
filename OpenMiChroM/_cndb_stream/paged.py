@@ -16,7 +16,7 @@ from .layout import Layout, child, format_info, frame_name, labels, packed, traj
 from .utils import sort_frame_ids
 
 
-def _directory(h5, stream, group):
+def object_map(h5, stream):
     """Read the whole legacy directory once instead of walking thousands of B-tree pages."""
     ds = child(h5, "_index")
     offset, size = ds.id.get_offset(), ds.id.get_storage_size()
@@ -28,9 +28,16 @@ def _directory(h5, stream, group):
             raw = handle.read(192 * 1024**2 + 1)
         if len(raw) > 192 * 1024**2:
             raise CNDBFormatError("Oversized legacy index. Supply frames=[...] instead.")
-    path = group.name + "/spatial_position" if group.name != "/" else "/"
     index = json.loads(raw)
-    if not isinstance(index, dict) or not isinstance(index.get(path), dict):
+    if not isinstance(index, dict) or not isinstance(index.get("/"), dict):
+        raise CNDBFormatError("Missing root in legacy index.")
+    return index
+
+
+def _directory(h5, stream, group):
+    index = object_map(h5, stream)
+    path = group.name + "/spatial_position" if group.name != "/" else "/"
+    if not isinstance(index.get(path), dict):
         raise CNDBFormatError("Missing trajectory in legacy index.")
     return index[path]
 
