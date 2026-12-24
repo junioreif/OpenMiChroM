@@ -6,7 +6,7 @@ import pytest
 from OpenMiChroM import CndbTools
 from OpenMiChroM._cndb_stream.exceptions import CNDBFormatError, UnsupportedCNDBVersionError
 from OpenMiChroM._cndb_stream.embedded_writer import write_embedded_index
-from OpenMiChroM._cndb_stream.http_file import download_url
+from OpenMiChroM._cndb_stream.http_file import RangeFile, download_url
 from OpenMiChroM._structural_io import detect_structural_file
 from tests.test_cndbtools_stream import _serve_directory
 
@@ -136,3 +136,22 @@ def test_future_major_and_external_files_are_rejected(tmp_path):
         with CndbTools.open(base + "/future.cndb") as tool:
             with pytest.raises(CNDBFormatError, match="hard link"):
                 tool.xyz(frames=1)
+
+
+def test_range_identity_and_probe_budget(tmp_path, monkeypatch):
+    from OpenMiChroM._cndb_stream.exceptions import RemoteAccessError
+    from tests.test_cndbtools_stream import _RangeRequestHandler
+    make_sample(tmp_path / "example.cndb")
+    agents = []
+    send_head = _RangeRequestHandler.send_head
+
+    def check_client(request):
+        agents.append(request.headers.get("User-Agent"))
+        return send_head(request)
+
+    monkeypatch.setattr(_RangeRequestHandler, "send_head", check_client)
+    with _serve_directory(tmp_path) as base:
+        with RangeFile(base + "/example.cndb", request_limit=1) as stream:
+            with pytest.raises(RemoteAccessError, match="budget"):
+                stream.fetch(0, 8)
+    assert agents == ["OpenMiChroM/CNDB"]

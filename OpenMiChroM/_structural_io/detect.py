@@ -106,7 +106,7 @@ def _detect_remote(
             from OpenMiChroM._cndb_stream.layout import child
             from OpenMiChroM._cndb_stream.index import _file_format_metadata
             try:
-                with RangeFile(url, timeout) as stream, h5py.File(stream, "r") as h5:
+                with RangeFile(url, timeout, request_limit=48) as stream, h5py.File(stream, "r") as h5:
                     if "Header" in h5:
                         child(h5, "Header")
                     info.format_version = _file_format_metadata(h5)["cndb_format_version"]

@@ -39,8 +39,9 @@ def download_url(url):
 class RangeFile(io.RawIOBase):
     """One persistent connection, 64 bounded LRU pages. Strict 206 only."""
 
-    def __init__(self, url, timeout=30, page_size=32768):
+    def __init__(self, url, timeout=30, page_size=32768, request_limit=None):
         self.url = download_url(url)
+        self.request_limit = request_limit
         self.timeout = timeout
         self.pages = OrderedDict()
         self.page_size = page_size
@@ -68,11 +69,14 @@ class RangeFile(io.RawIOBase):
         if not 0 <= start < stop or stop - start > 64 * 1024**2:
             raise RemoteAccessError("Invalid or oversized range.")
         for _ in range(6):
+            if self.request_limit is not None and self.requests >= self.request_limit:
+                raise RemoteAccessError("HTTP inspection request budget exhausted.")
             parts = urlsplit(self.url)
             if self.connection is None:
                 cls = HTTPSConnection if parts.scheme == "https" else HTTPConnection
                 self.connection = cls(parts.hostname, parts.port, timeout=self.timeout)
-            headers = {"Range": f"bytes={start}-{stop-1}", "Accept-Encoding": "identity"}
+            headers = {"Range": f"bytes={start}-{stop-1}", "Accept-Encoding": "identity",
+                       "User-Agent": "OpenMiChroM/CNDB"}
             if self.etag:
                 headers["If-Match"] = self.etag
             self.requests += 1
