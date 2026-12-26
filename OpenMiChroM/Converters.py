@@ -576,18 +576,13 @@ def _parse_cndb(
         if type_values.ndim != 1:
             raise CNDBFormatError("CNDB 'types' must be a one-dimensional dataset.")
         types = [_normalize_type(value) for value in type_values]
-        frame_names = sorted(
-            (
-                name
-                for name in handle.keys()
-                if str(name).isdigit() and isinstance(handle[name], h5py.Dataset)
-            ),
-            key=int,
-        )
-        from OpenMiChroM._cndb_stream.layout import Layout, packed
+        from OpenMiChroM._cndb_stream.layout import Layout, frame_name, packed
+        from OpenMiChroM._cndb_stream.utils import sort_frame_ids
+
         cube = Layout(handle, True) if packed(metadata) else None
-        if cube:
-            frame_names = cube.ids
+        frame_names = cube.ids if cube else sort_frame_ids([
+            name for name in handle if frame_name(name) and isinstance(handle[name], h5py.Dataset)
+        ])
         if not frame_names:
             raise CNDBFormatError(f"CNDB file {path} contains no numeric coordinate frames.")
         coordinates = []
@@ -615,6 +610,8 @@ def _parse_cndb(
             else _chain_local_indices(chain_ids)
         )
         intervals = optional_array("_ndb_genomic_intervals")
+        if intervals is None:
+            intervals = optional_array("genomic_position")
         if intervals is None:
             intervals = _generated_intervals(
                 len(types), genomic_start=int(genomic_start), resolution=int(resolution)

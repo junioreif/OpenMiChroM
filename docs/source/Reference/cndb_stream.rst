@@ -41,6 +41,10 @@ stored IDs, not by their position in a list.
 
    url = ("https://encode-public.s3.amazonaws.com/2023/02/02/"
           "7f75d816-342a-4b49-adbd-aaa499dc5201/ENCFF161DID.cndb")
+   # One frame, no type or genomic annotations. Only beads 0 to 99.
+   positions = CndbTools.read_frame(url, 7312, trajectory="replica1_chr1", stop=100)
+
+   # Keep the connection open for repeated reads and analysis.
    with CndbTools.open(url, trajectory="replica1_chr1") as reader:
        print(reader.format_version, reader.indexed, reader.Nframes)
        xyz = reader.xyz(frames=[7312, 1, 9999], beadSelection=range(100))
@@ -56,8 +60,9 @@ The paged reader uses a persistent HTTP connection and caches HDF5 pages in
 memory. ``stream_stats()["bytes_read"]`` measures response payloads, including
 pages fetched for metadata. Pages can contain parts of other datasets.
 Index bytes include the frame directory lookup; chunked reads can fetch
-whole blocks. The legacy ``from_remote`` constructor with
-``strategy="embedded"`` or an explicit index cache keeps the original reader.
+whole blocks. By default, ``load``, ``open`` and ``from_remote`` use the same
+paged reader. Pass ``strategy="embedded"`` or an explicit index cache to use
+the original embedded-index reader.
 
 For public Dropbox, Google Drive and OneDrive links, the client recognizes
 common file-sharing URLs and requests the download endpoint. A provider may
@@ -70,12 +75,13 @@ Experimental CNDB layouts
 ==========================
 
 Create a separate, verified copy. The simulation reporter defaults do not
-change. Both outputs below require new file names:
+change. Use new file names for the outputs:
 
 .. code-block:: python
 
    CndbTools.repack("run.cndb", "run-2.1.cndb", version="2.1")
    CndbTools.repack("run.cndb", "run-3.cndb", version="3.0")
+   CndbTools.repack("run.cndb", "run-4.cndb", version="4.0")
 
 * **2.1** keeps the individual frame datasets and adds a compressed
   ``_cndb_offsets`` table per trajectory (or at the root). Its two uint64
@@ -85,8 +91,37 @@ change. Both outputs below require new file names:
 * **3.0** replaces those datasets with ``coordinates[frame, bead, xyz]``
   and an increasing int64 ``frame_ids`` vector. A chunk spans one frame and
   up to 8,192 beads. Gzip and shuffle are enabled unless ``compression=False``.
-  In both layouts the optional ``prefix`` attribute on the ID table preserves
-  ``t_`` labels. Older readers that expect individual datasets need an update.
+* **4.0** uses the same two arrays but stores both contiguously in an ordinary
+  HDF5 file. The reader gets the coordinate offset from HDF5. A frame or
+  contiguous bead range takes one HTTP request for the coordinates after
+  opening (one request per 64 MiB for larger reads). Opening still requires
+  metadata and the selected trajectory's ID table. This layout trades
+  compression and resizing for direct byte access. It requires no separate
+  index, storage provider SDK or Zarr installation.
+
+All three layouts preserve ``t_`` labels via the optional ``prefix`` attribute
+on the ID table. Readers that expect separate datasets for each frame need
+an update for 3.0 and 4.0.
+
+To write a new 4.0 trajectory one frame at a time, specify the final count.
+IDs must increase but need not be consecutive. Each frame must have the same
+shape and float32 or float64 dtype. The file appears only on successful close:
+
+.. code-block:: python
+
+   import numpy as np
+   from OpenMiChroM import CndbTools
+
+   xyz = np.array([[0, 0, 0], [1, 0, 0]], dtype="float32")
+   with CndbTools.writer("example.cndb", types=["A1", "B2"], n_frames=2) as out:
+       out.write(10, xyz)
+       out.write(20, xyz + 1)
+
+   second = CndbTools.read_frame("example.cndb", 20)
+
+Nested copies can include a small JSON list of trajectory names in the root
+attribute ``_cndb_trajectories``. It lets remote readers list chromosomes and
+replicas without opening every group. Files without this hint remain readable.
 
 Repacking verifies frame IDs, shape, dtype and every coordinate byte before
 publishing a new local file. It requires consistently labeled float32 or
@@ -111,6 +146,53 @@ coordinates. The test times opening through receipt of the first requested
 frame without a persistent cache. Repacked eight-frame copies use loopback
 only. Do not compare their latencies with public internet measurements.
 
+Comparing full remote archives
+------------------------------
+
+Run the following from the checkout on a dedicated Unix scratch host, once
+per accession (``ENCFF161DID`` or ``ENCFF837YND``). Allow space for the original
+(about 139 GB) and two or three full copies per accession. Use a new, private directory
+(mode 700). Replace the path and hostname with the actual values.
+
+.. code-block:: console
+
+   $ python -m scripts.stage_encode_remote ENCFF161DID --scratch /scratch/example --execute-on NODE
+   $ cd /scratch/example
+   $ python /path/to/checkout/scripts/serve_cndb_benchmark.py ENCFF161DID.cndb ENCFF161DID-2.1.cndb ENCFF161DID-3.0.cndb
+
+The first command verifies the source checksum and checks all converted
+coordinates before publishing each scratch file. The second serves only
+the listed files on the host's loopback interface. Forward the printed
+port over SSH, keeping the URL token private. On a **different machine**,
+set ``CNDB_BENCHMARK_URL`` to the forwarded base URL including its token
+and run from the checkout:
+
+.. code-block:: console
+
+   $ python -m scripts.benchmark_cndb_remote_versions ENCFF161DID --repeats 6
+
+To include 4.0, add ``--include-v4`` to both the staging and benchmarking
+commands, and append ``ENCFF161DID-4.0.cndb`` to the server's file list.
+Use a multiple of four trials to balance the order for four files.
+
+If the files have independent download links, set ``CNDB_BENCHMARK_URLS``
+instead of ``CNDB_BENCHMARK_URL``. Its value is a JSON object mapping
+``"original"``, ``"2.1"``, ``"3.0"`` and optionally ``"4.0"`` to their HTTP(S)
+URLs. Keep signed URLs private. For fair comparisons use the same host
+and network route for all versions.
+
+The client checks all trajectory directories before timing. Each trial
+opens a fresh HTTP connection, reads the remote directory and requests the
+same randomly selected full frames in each format. It rotates the order,
+checks the returned data and reports individual times, medians and p95.
+``cold_s`` includes opening, index lookup, metadata and the first frame.
+``index_lookup_s`` includes discovery and decoding and can reuse pages fetched during
+that open. ``warm_s`` measures different frames on the same open connection.
+``region_s`` measures up to 100 contiguous beads on another frame.
+The client uses no local data or index files. Server caches are not flushed.
+Stop the server after testing. To measure just the published original from
+ENCODE, use ``--original-only``; this is a different network path.
+
 Format metadata
 ===============
 
@@ -132,6 +214,7 @@ The reader checks the file-format version before loading coordinates:
   The reporter can embed an index for HTTP range reads; close it to finalize
   the index before sharing the file. See :doc:`/Tutorials/write_indexed_cndb`.
 * 3.x files require packed coordinates and explicit frame IDs.
+* 4.x files require contiguous uncompressed coordinates and signed int64 IDs.
 * Malformed versions, unknown format markers, and future major versions fail
   before coordinate data is returned.
 

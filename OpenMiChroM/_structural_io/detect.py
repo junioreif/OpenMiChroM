@@ -101,7 +101,7 @@ def _detect_remote(
                     if "Header" in h5:
                         child(h5, "Header")
                     info.format_version = _file_format_metadata(h5)["cndb_format_version"]
-                    if "_index" in h5 and not str(info.format_version).startswith(("2.1", "3")):
+                    if "_index" in h5 and not str(info.format_version).startswith(("2.1", "3", "4")):
                         _inspect_remote_embedded_hdf5(h5, stream, info)
                     else:
                         _inspect_directory(h5, info)
@@ -203,13 +203,14 @@ def _inspect_local_hdf5(path: Path, info: StructuralFileInfo) -> None:
 
 
 def _inspect_directory(h5, info):
-    from OpenMiChroM._cndb_stream.layout import Layout, packed, trajectory_names
+    from OpenMiChroM._cndb_stream.layout import Layout, child, packed, remote_catalog, trajectory_names
     cube = packed({"cndb_format_version": info.format_version})
-    names = trajectory_names(h5, cube)
-    group = h5[names[0]] if names else h5
+    names = (remote_catalog(h5) if info.is_remote else None) or trajectory_names(h5, cube)
+    group = child(h5, names[0]) if names else h5
     layout = Layout(group, cube)
     info.has_embedded_index = "_index" in h5 or layout.table is not None
-    info.layout = ("cndb-packed-v3" if cube else "cndb-indexed-v2.1" if layout.table is not None
+    info.layout = ("cndb-direct-v4" if layout.direct else "cndb-packed-v3" if cube
+                   else "cndb-indexed-v2.1" if layout.table is not None
                    else "nested-ndb-swb" if names else "openmichrom-simple-cndb")
     info.file_type = "cndb"
     info.trajectories = names
@@ -224,7 +225,7 @@ def _inspect_directory(h5, info):
 def _inspect_h5py_layout(h5: h5py.File, info: StructuralFileInfo) -> None:
     from OpenMiChroM._cndb_stream.index import _file_format_metadata
     info.format_version = _file_format_metadata(h5)["cndb_format_version"]
-    if str(info.format_version).startswith(("2.1", "3.")) or "_cndb_offsets" in h5:
+    if str(info.format_version).startswith(("2.1", "3.", "4.")) or "_cndb_offsets" in h5:
         _inspect_directory(h5, info)
         return
     simple_frames = _simple_frame_names(h5)

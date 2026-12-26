@@ -16,7 +16,7 @@ from .exceptions import (
 CNDB_FORMAT_NAME = "cndb"
 CNDB_FORMAT_VERSION = "1.0.0"
 INDEXED_CNDB_FORMAT_VERSION = "2.0"
-SUPPORTED_CNDB_FORMAT_MAJORS = frozenset({1, 2, 3})
+SUPPORTED_CNDB_FORMAT_MAJORS = frozenset({1, 2, 3, 4})
 _KNOWN_FORMAT_NAMES = {"cndb", "openmichrom-cndb", "ndb", "swb"}
 _VERSION_RE = re.compile(r"^(?P<major>0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,2}$")
 
@@ -44,7 +44,7 @@ def validate_format_metadata(
     Files without version metadata predate OpenMiChroM's explicit version
     marker. They remain readable as legacy files and produce a visible warning.
     Explicit 0.x metadata is treated the same way. Classic 1.x and indexed
-    2.x files and packed 3.x are supported; future majors fail before reads.
+    2.x files, packed 3.x and contiguous 4.x are supported. Future majors fail.
     """
 
     format_name = _text_value(metadata.get("cndb_format"))

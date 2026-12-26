@@ -1,4 +1,5 @@
 """Stage a lossless CNDB copy without modifying or replacing the input."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +35,13 @@ def _copy_metadata(source, dest, skip, seen):
             source.copy(item, dest, name=key)
 
 
+def _fill_cube(layout, cube):
+    for i, key in enumerate(layout.ids):
+        if layout.cube is None and layout.dataset(key).attrs:
+            raise CNDBFormatError(f"Cannot discard per-frame attributes on {key}.")
+        cube[i] = layout.read(key)
+
+
 def _write(layout, dest, version, compression):
     ids = layout.ids
     if layout.cube is not None:
@@ -54,7 +62,9 @@ def _write(layout, dest, version, compression):
         raise CNDBFormatError("Repacking requires float32 or float64 coordinates.")
     nested = dest.name != "/"
     if version == "2.1":
-        parent = dest.create_group("spatial_position") if nested else dest
+        # Dense groups store the link count in the header. Old-style groups
+        # force an HTTP walk over the entire link tree just to call len().
+        parent = dest.create_group("spatial_position", track_order=True) if nested else dest
         if nested and layout.cube is None:
             parent.attrs.update(layout.spatial.attrs)
         entries = np.empty((len(ids), 2), dtype="<u8")
@@ -73,21 +83,26 @@ def _write(layout, dest, version, compression):
         if layout.cube is None and nested and layout.spatial.attrs:
             raise CNDBFormatError("Cannot discard spatial_position attributes.")
         table = dest.create_dataset("frame_ids", data=numbers, dtype="<i8")
-        options = {"compression": "gzip", "shuffle": True} if compression else {}
-        cube = dest.create_dataset("coordinates", (len(ids), layout.n, 3), dtype=layout.dtype,
-                                   chunks=(1, min(layout.n, 8192), 3), **options)
-        for i, key in enumerate(ids):
-            if layout.cube is None and layout.dataset(key).attrs:
-                raise CNDBFormatError(f"Cannot discard per-frame attributes on {key}.")
-            cube[i] = layout.read(key)
+        options = {}
+        if version == "3.0":
+            options["chunks"] = (1, min(layout.n, 8192), 3)
+            if compression:
+                options.update(compression="gzip", shuffle=True)
+        cube = dest.create_dataset("coordinates", (len(ids), layout.n, 3), dtype=layout.dtype, **options)
+        if version == "3.0":
+            _fill_cube(layout, cube)
     if prefix:
         table.attrs["prefix"] = prefix
 
 
-def repack_cndb(source, output, *, version, compression=True):
-    """Write a verified 2.1 or 3.0 copy. Neither source nor output is overwritten."""
-    if version not in ("2.1", "3.0"):
-        raise ValueError("Choose version='2.1' or '3.0'.")
+def repack_cndb(source, output, *, version, compression=None):
+    """Write a verified copy. CNDB 3.0 defaults to gzip; 4.0 requires contiguous storage."""
+    if version not in ("2.1", "3.0", "4.0"):
+        raise ValueError("Choose version='2.1', '3.0' or '4.0'.")
+    if version == "4.0" and compression:
+        raise ValueError("CNDB 4.0 requires uncompressed contiguous coordinates.")
+    if compression is None:
+        compression = version == "3.0"
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
@@ -107,7 +122,7 @@ def repack_cndb(source, output, *, version, compression=True):
                     ("spatial_position" in src[k] or "coordinates" in src[k])
                     for k in src if not frame_name(k))):
                 raise CNDBFormatError("Cannot repack mixed simple and nested trajectories.")
-        with h5py.File(staged, "x") as out:
+        with h5py.File(staged, "x", track_order=True) as out:
             seen = set()
             skip = set(names) | {"_index"}
             if not names:
@@ -116,23 +131,41 @@ def repack_cndb(source, output, *, version, compression=True):
             _copy_metadata(src, out, skip, seen)
             for name in groups:
                 group = out.create_group(name) if names else out
-                if names:
+                if names and version != "4.0":
                     _copy_metadata(src[name], group, _RESERVED, seen)
                 _write(Layout(src[name], old), group, version, compression)
+            # Keep the 4.0 group headers and frame tables together, followed by
+            # bead annotations. HDF5 allocates contiguous cubes on first write.
+            if names and version == "4.0":
+                for name in names:
+                    _copy_metadata(src[name], out[name], _RESERVED, seen)
             out.attrs.update(format="cndb", format_version=version)
+            # Optional discovery hint, never used as the source of a repack.
+            if names:
+                catalog = json.dumps(names, separators=(",", ":")).encode("ascii")
+                if len(catalog) <= 32768:
+                    out.attrs["_cndb_trajectories"] = np.bytes_(catalog)
+                elif "_cndb_trajectories" in out.attrs:
+                    del out.attrs["_cndb_trajectories"]
             if "Header" in out:
                 header = out["Header"].attrs
                 for k in ("index_compressed_nbytes", "index_object_count"):
                     if k in header:
                         del header[k]
                 header.update(format_version=version, indexed=version == "2.1",
-                              frame_layout=("packed" if version == "3.0" else
+                              frame_layout=("packed" if version != "2.1" else
                                             "nested_trajectories" if names else "root_numeric_frames"),
                               index_format="cndb-offsets" if version == "2.1" else "",
                               index_dataset="_cndb_offsets" if version == "2.1" else "")
+            if version == "4.0":
+                for name in groups:
+                    _fill_cube(Layout(src[name], old), out[name]["coordinates"])
         with h5py.File(staged, "r") as check:
             for name in groups:
-                a, b = Layout(src[name], old), Layout(check[name], version == "3.0")
+                a, b = Layout(src[name], old), Layout(check[name], version != "2.1")
+                if version == "4.0" and (b.cube.chunks is not None or b.cube.id.get_offset() is None
+                                         or b.cube.id.get_storage_size() != b.cube.nbytes):
+                    raise CNDBFormatError("Expected a contiguous CNDB 4.0 coordinate dataset.")
                 if a.ids != b.ids or a.dtype != b.dtype or a.n != b.n:
                     raise CNDBFormatError("Repacked trajectory metadata mismatch.")
                 for key in a.ids:

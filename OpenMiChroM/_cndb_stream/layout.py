@@ -1,6 +1,8 @@
 """Coordinate layout shared by readers, conversion and validation."""
 from __future__ import annotations
 
+import json
+
 import h5py
 import numpy as np
 
@@ -31,14 +33,35 @@ def format_info(h5):
 
 
 def packed(metadata):
-    return str(metadata["cndb_format_version"]).split(".")[0] == "3"
+    return str(metadata["cndb_format_version"]).split(".")[0] in ("3", "4")
+
+
+def remote_catalog(h5):
+    """Optional discovery hint; selected groups are still opened via child()."""
+    key = "_cndb_trajectories"
+    if key not in h5.attrs:
+        return None
+    attr = h5.attrs.get_id(key)
+    if attr.shape != () or attr.dtype.kind != "S" or attr.dtype.itemsize > 32768:
+        raise CNDBFormatError("Invalid trajectory catalog type or size.")
+    try:
+        names = json.loads(h5.attrs[key])
+    except (ValueError, RecursionError) as exc:
+        raise CNDBFormatError("Invalid trajectory catalog.") from exc
+    if (not isinstance(names, list) or not names or
+            any(not isinstance(name, str) or name in ("", ".", "..") or "/" in name
+                or "\x00" in name for name in names) or len(set(names)) != len(names)):
+        raise CNDBFormatError("Invalid trajectory catalog entries.")
+    return names
 
 
 def trajectory_names(h5, is_packed):
     if "_cndb_offsets" in h5:
         return []
     marker = "coordinates" if is_packed else "spatial_position"
-    if (is_packed and marker in h5) or (not is_packed and any(frame_name(k) for k in h5)):
+    # A numeric root group can name a trajectory, not a coordinate frame.
+    if (is_packed and marker in h5) or (not is_packed and any(
+            frame_name(k) and isinstance(child(h5, k), h5py.Dataset) for k in h5)):
         return []
     return sort_trajectory_names([k for k in h5 if isinstance(g := child(h5, k), h5py.Group)
                                   and marker in g])
@@ -62,20 +85,35 @@ def labels(ds, column=False):
 class Layout:
     """View of one trajectory. Row number and public frame ID are distinct."""
 
-    def __init__(self, group, is_packed, frames=None, directory=None):
+    def __init__(self, group, is_packed, frames=None, directory=None, directory_ready=None):
         self.group = group
         self.cube = None
         self.table = None
+        self.direct = False
         if is_packed:
+            version = _file_format_metadata(group.file)["cndb_format_version"]
+            self.direct = str(version).split(".")[0] == "4"
             if "coordinates" not in group or "frame_ids" not in group:
-                raise UnsupportedCNDBVersionError("CNDB 3 requires coordinates and frame_ids.")
+                raise UnsupportedCNDBVersionError("CNDB 3 and 4 require coordinates and frame_ids.")
+            ids = child(group, "frame_ids")
+            if not isinstance(ids, h5py.Dataset):
+                raise CNDBFormatError("Expected a frame_ids dataset.")
+            if self.direct and (ids.dtype.kind != "i" or ids.chunks or ids.id.get_offset() is None):
+                raise CNDBFormatError("CNDB 4 requires contiguous signed int64 frame IDs.")
+            self.ids = labels(ids)
+            if directory_ready is not None:
+                directory_ready()
             self.cube = child(group, "coordinates")
-            self.ids = labels(child(group, "frame_ids"))
-            if (self.cube.ndim != 3 or self.cube.shape[0] != len(self.ids)
+            if (not isinstance(self.cube, h5py.Dataset) or self.cube.ndim != 3
+                    or self.cube.shape[0] != len(self.ids)
                     or self.cube.shape[2] != 3):
                 raise CNDBFormatError("Expected coordinates[frames, beads, 3].")
             self.n = self.cube.shape[1]
             self.dtype = self.cube.dtype
+            if self.direct and (self.dtype.kind != "f" or self.dtype.itemsize not in (4, 8)
+                                or self.cube.chunks or self.cube.id.get_offset() is None
+                                or self.cube.id.get_storage_size() != len(self.ids)*self.n*3*self.dtype.itemsize):
+                raise CNDBFormatError("CNDB 4 requires contiguous float32 or float64 coordinates.")
         else:
             self.spatial = child(group, "spatial_position") if group.name != "/" else group
             if "_cndb_offsets" in group:
@@ -104,6 +142,8 @@ class Layout:
                 self.ids = sort_frame_ids([k for k in self.spatial if frame_name(k)])
             if not self.ids:
                 raise CNDBFormatError("No CNDB coordinate frames.")
+            if directory_ready is not None:
+                directory_ready()
             first = child(self.spatial, self.ids[0])
             if not isinstance(first, h5py.Dataset) or first.ndim != 2 or first.shape[1] != 3:
                 raise CNDBFormatError("Expected coordinates[beads, 3].")

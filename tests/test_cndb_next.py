@@ -28,7 +28,7 @@ def make_sample(path, nested=False, dtype="<f4"):
     return xyz
 
 
-@pytest.mark.parametrize("version", ["1.0", "2.1", "3.0"])
+@pytest.mark.parametrize("version", ["1.0", "2.1", "3.0", "4.0"])
 @pytest.mark.parametrize("nested", [False, True])
 def test_local_and_remote_versions(tmp_path, version, nested):
     source = tmp_path / "source.cndb"
@@ -49,13 +49,22 @@ def test_local_and_remote_versions(tmp_path, version, nested):
             assert detected.frame_count == 3
             assert detected.has_embedded_index == (version == "2.1")
         for reader in (CndbTools.open(path, trajectory=name), CndbTools.open(url, trajectory=name),
-                       CndbTools.from_remote(url, trajectory=name)):
+                       CndbTools.from_remote(url, trajectory=name), CndbTools().load(url, trajectory=name)):
             with reader:
+                if reader.is_remote:
+                    stats = reader.stream_stats()
+                    assert stats["index_lookup_s"] >= 0
+                    assert not stats["index_cache_hit"]
+                    assert stats["bytes_read"] == sum(stats[key + "_bytes_read"]
+                                                      for key in ("metadata", "data", "index"))
                 assert reader.format_version == version and reader.indexed == (version == "2.1")
                 assert reader.frame_ids == (["t_0", "t_4", "t_123"] if nested else ["0", "4", "123"])
                 assert reader.genomic_positions[0, 0] == 100000001
                 actual = reader.xyz(frames=[123, 0, 123], beadSelection=[1, 5, 0, 5])
                 np.testing.assert_array_equal(actual, xyz[[2, 0, 2]][:, [1, 5, 0, 5]])
+        for source in (url, path):
+            region = CndbTools.read_frame(source, 123, trajectory=name, start=2, stop=6)
+            np.testing.assert_array_equal(region, xyz[2, 2:6])
         with CndbTools.open(url, trajectory=name, frames=[123]) as reader:
             assert reader.Nframes == 1
             np.testing.assert_array_equal(reader.xyz(frames=[123])[0], xyz[2])
@@ -126,7 +135,7 @@ def test_future_major_and_external_files_are_rejected(tmp_path):
     path = tmp_path / "future.cndb"
     make_sample(path)
     with h5py.File(path, "r+") as handle:
-        handle.attrs["format_version"] = "4.0"
+        handle.attrs["format_version"] = "5.0"
     with pytest.raises(UnsupportedCNDBVersionError):
         CndbTools.open(path)
     with h5py.File(path, "r+") as handle:

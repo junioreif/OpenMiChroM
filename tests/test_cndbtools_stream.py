@@ -229,7 +229,7 @@ def test_from_remote_uses_internal_stream_backend(monkeypatch):
 def test_cndbtools_context_manager_closes_stream_backend(monkeypatch):
     _install_fake_internal_stream(monkeypatch)
 
-    with CndbTools.from_remote("https://example.org/test.cndb") as tools:
+    with CndbTools.from_remote("https://example.org/test.cndb", strategy="embedded") as tools:
         assert tools.closed is False
         assert tools.xyz(frames=[1], beadSelection=range(0, 2)).shape == (1, 2, 3)
 
@@ -254,7 +254,7 @@ def test_from_remote_normalizes_legacy_numeric_type_codes(monkeypatch):
 
     monkeypatch.setattr(_FakeIndexedCNDB, "__init__", numeric_init)
 
-    tools = CndbTools.from_remote("https://example.org/legacy.cndb")
+    tools = CndbTools.from_remote("https://example.org/legacy.cndb", strategy="embedded")
 
     assert tools.types[:7] == ["A1", "A2", "B1", "B2", "B3", "B4", "NA"]
     assert tools.dictChromSeq["A1"] == [0] + list(range(7, 20))
@@ -274,7 +274,7 @@ def test_classic_local_loader_normalizes_legacy_numeric_type_codes(tmp_path):
 
 def test_streaming_xyz_contiguous_range_reads_exact_coordinate_bytes(monkeypatch):
     _install_fake_internal_stream(monkeypatch)
-    tools = cndbTools.from_remote("https://example.org/test.cndb", trajectory="replica1_chr1")
+    tools = cndbTools.from_remote("https://example.org/test.cndb", strategy="embedded", trajectory="replica1_chr1")
 
     xyz = tools.xyz(frames=[1, 2], beadSelection=range(0, 10), XYZ=[0, 1, 2])
 
@@ -294,7 +294,7 @@ def test_streaming_xyz_contiguous_range_reads_exact_coordinate_bytes(monkeypatch
 
 def test_streaming_xyz_slice_selection_reads_one_range(monkeypatch):
     _install_fake_internal_stream(monkeypatch)
-    tools = cndbTools.from_remote("https://example.org/test.cndb", trajectory="replica1_chr1")
+    tools = cndbTools.from_remote("https://example.org/test.cndb", strategy="embedded", trajectory="replica1_chr1")
 
     xyz = tools.xyz(frames=[1], beadSelection=slice(2, 8), XYZ=[1, 2])
 
@@ -309,7 +309,7 @@ def test_streaming_xyz_slice_selection_reads_one_range(monkeypatch):
 
 def test_streaming_xyz_contiguous_list_reads_one_range(monkeypatch):
     _install_fake_internal_stream(monkeypatch)
-    tools = cndbTools.from_remote("https://example.org/test.cndb", trajectory="replica1_chr1")
+    tools = cndbTools.from_remote("https://example.org/test.cndb", strategy="embedded", trajectory="replica1_chr1")
 
     xyz = tools.xyz(frames=[1], beadSelection=[2, 3, 4, 5], XYZ=[0, 1, 2])
 
@@ -320,7 +320,7 @@ def test_streaming_xyz_contiguous_list_reads_one_range(monkeypatch):
 
 def test_streaming_xyz_noncontiguous_selection_reads_coalesced_ranges(monkeypatch):
     _install_fake_internal_stream(monkeypatch)
-    tools = cndbTools.from_remote("https://example.org/test.cndb", trajectory="replica1_chr1")
+    tools = cndbTools.from_remote("https://example.org/test.cndb", strategy="embedded", trajectory="replica1_chr1")
 
     xyz = tools.xyz(frames=[1], beadSelection=[1, 3, 4], XYZ=[0, 2])
 
@@ -343,7 +343,7 @@ def test_streaming_xyz_noncontiguous_selection_reads_coalesced_ranges(monkeypatc
 
 def test_streaming_xyz_noncontiguous_preserves_requested_order(monkeypatch):
     _install_fake_internal_stream(monkeypatch)
-    tools = cndbTools.from_remote("https://example.org/test.cndb", trajectory="replica1_chr1")
+    tools = cndbTools.from_remote("https://example.org/test.cndb", strategy="embedded", trajectory="replica1_chr1")
 
     xyz = tools.xyz(frames=[1], beadSelection=[4, 1, 4, 3], XYZ=[0, 1, 2])
 
@@ -354,7 +354,7 @@ def test_streaming_xyz_noncontiguous_preserves_requested_order(monkeypatch):
 
 def test_streaming_xyz_sparse_selection_can_fall_back_to_enclosing_range(monkeypatch):
     _install_fake_internal_stream(monkeypatch)
-    tools = cndbTools.from_remote("https://example.org/test.cndb", trajectory="replica1_chr1")
+    tools = cndbTools.from_remote("https://example.org/test.cndb", strategy="embedded", trajectory="replica1_chr1")
 
     xyz = tools.xyz(frames=[1], beadSelection=[1, 3, 4], XYZ=[0, 2], max_ranges=1)
 
@@ -439,6 +439,10 @@ def test_nested_header_counts_survive_embedded_index_finalization(tmp_path):
         assert header["n_trajectories"] == 3
 
     with _serve_directory(tmp_path) as base_url:
+        with CndbTools().load(f"{base_url}/{path.name}", trajectory="replica2_chr1") as auto:
+            assert auto.trajectories == ["replica1_chr1", "replica2_chr1", "replica10_chr1"]
+            assert auto.format_version == "2.0"
+            np.testing.assert_array_equal(auto.xyz(frames=[3])[0], np.full((4, 3), 6))
         with CndbTools.from_remote(
             h5_url=f"{base_url}/{path.name}",
             trajectory="replica2_chr1",
@@ -485,7 +489,7 @@ def test_sidecar_index_cannot_replace_the_input_file(tmp_path):
 
 def test_remote_resources_are_closed(monkeypatch):
     _install_fake_internal_stream(monkeypatch)
-    tools = CndbTools.from_remote("https://example.org/test.cndb", trajectory="replica1_chr1")
+    tools = CndbTools.from_remote("https://example.org/test.cndb", strategy="embedded", trajectory="replica1_chr1")
 
     tools.close()
     tools.close()

@@ -10,7 +10,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Directory containing the original CNDB files")
     parser.add_argument("destination", type=Path, help="New directory outside the source tree")
-    parser.add_argument("--version", required=True, choices=["2.1", "3.0"])
+    parser.add_argument("--version", required=True, choices=["2.1", "3.0", "4.0"])
     parser.add_argument("--write", action="store_true", help="Without this flag only print inventory")
     args = parser.parse_args()
     root = args.source.resolve(strict=True)

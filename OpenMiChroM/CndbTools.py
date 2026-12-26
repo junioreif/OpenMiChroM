@@ -179,7 +179,11 @@ class _CNDBStreamBackend:
         strategy = kwargs.pop("strategy", "auto")
         if strategy not in ("auto", "paged", "embedded"):
             raise ValueError("Expected strategy='auto', 'paged' or 'embedded'.")
-        if strategy == "paged" or "frames" in kwargs or "directory_url" in kwargs:
+        legacy_options = any(v is not None for v in (index_path, index_url, index_cache_path)) or any(
+            k in kwargs for k in ("fetch_size", "cache_size", "use_index_cache")
+        )
+        if (strategy == "paged" or (strategy == "auto" and not legacy_options)
+                or "frames" in kwargs or "directory_url" in kwargs):
             if any(v is not None for v in (index_path, index_url, index_cache_path)) or strategy == "embedded":
                 raise ValueError("Paged reads cannot use an external index or embedded cache.")
             self.traj = PagedCNDB(h5_url, remote=True, trajectory=trajectory, **kwargs)
@@ -246,13 +250,17 @@ class _CNDBStreamBackend:
         self.traj.close()
 
     def stats(self):
-        return {
+        stats = {
             "index_bytes_read": self.traj.index_bytes_read,
             "metadata_bytes_read": self.traj.metadata_bytes_read,
             "data_bytes_read": self.traj.data_bytes_read,
             "bytes_read": self.traj.bytes_read,
             "index_cache_hit": self.traj.index_cache_hit,
         }
+        if hasattr(self.traj, "index_lookup_s"):
+            stats["index_lookup_s"] = self.traj.index_lookup_s
+            stats["http_requests"] = self.traj.http_requests
+        return stats
 
 
 class _CNDBLocalPagedBackend(_CNDBStreamBackend):
@@ -324,11 +332,10 @@ class cndbTools:
         **kwargs,
     ):
         R"""
-        Open a remote indexed CNDB/HDF5 file using the internal streaming backend.
+        Open a remote CNDB file, with or without an index.
 
-        This mode reads embedded HDF5 index metadata and selected coordinate byte
-        ranges with HTTP Range requests. Existing local ``load()`` behavior is
-        unchanged.
+        As in ``load()`` and ``open()``, the default reader checks the file
+        version and layout over HTTP Range. It does not use a disk cache.
 
         Args:
             h5_url (str, required):
@@ -338,8 +345,8 @@ class cndbTools:
             index_cache_path (str, optional):
                 Local JSON.gz cache for the parsed embedded index.
             **kwargs:
-                Additional keyword arguments passed to
-                ``OpenMiChroM._cndb_stream.IndexedCNDB.from_embedded_index``.
+                Pass ``frames`` to select frame IDs at open time, or
+                ``strategy="embedded"`` to require the legacy index reader.
         """
         tool = cls()
         tool._stream_backend = _CNDBStreamBackend(
@@ -429,10 +436,6 @@ class cndbTools:
             from ._cndb_stream.http_file import download_url
             from ._cndb_stream.exceptions import RangeRequestUnsupportedError, RemoteAccessError
             source = download_url(source)
-            if index_cache_path is None and not any(
-                k in stream_kwargs for k in ("fetch_size", "cache_size", "use_index_cache")
-            ):
-                stream_kwargs.setdefault("strategy", "paged")
             try:
                 return cls.from_remote(source, trajectory=trajectory,
                                        index_cache_path=index_cache_path, **stream_kwargs)
@@ -548,7 +551,7 @@ class cndbTools:
             except (OSError, ValueError) as exc:
                 raise CNDBFormatError(f"Could not open {path} as a CNDB/HDF5 file: {exc}") from exc
             from ._cndb_stream.index import _file_format_metadata
-            from ._cndb_stream.layout import packed
+            from ._cndb_stream.layout import packed, trajectory_names
             self.indexed = "_index" in self.cndb
             version = _file_format_metadata(self.cndb)
             if packed(version) or str(version["cndb_format_version"]).startswith("2.1") or "_cndb_offsets" in self.cndb:
@@ -556,10 +559,7 @@ class cndbTools:
                 self.cndb = None
                 self._stream_backend = _CNDBLocalPagedBackend(path, trajectory)
                 self._load_backend_metadata(is_remote=False)
-            elif not any(str(key).isdigit() for key in self.cndb) and any(
-                isinstance(group, h5py.Group) and "spatial_position" in group
-                for group in self.cndb.values()
-            ):
+            elif trajectory_names(self.cndb, False):
                 self.cndb.close()
                 self.cndb = None
                 self._stream_backend = _CNDBLocalIndexedBackend(path, trajectory=trajectory)
@@ -574,6 +574,9 @@ class cndbTools:
         return self
 
     def _load_local_metadata(self, path):
+        from ._cndb_stream.layout import frame_name
+        from ._cndb_stream.utils import sort_frame_ids
+
         self._stream_backend = None
         self.is_remote = False
         self.closed = False
@@ -595,10 +598,7 @@ class cndbTools:
                 self.genomic_positions = np.asarray(self.cndb[key])
                 break
         self.Nbeads = len(self.ChromSeq)
-        self.frame_ids = sorted(
-            [key for key in self.cndb.keys() if str(key).isdigit()],
-            key=lambda frame: int(frame),
-        )
+        self.frame_ids = sort_frame_ids([key for key in self.cndb if frame_name(key)])
         self.Nframes = len(self.frame_ids)
         self.trajectories = []
         self.current_trajectory = None
@@ -637,16 +637,47 @@ class cndbTools:
     
 
     @staticmethod
+    def read_frame(source, frame, *, trajectory=None, start=None, stop=None, timeout=30):
+        """Read one stored frame ID as (beads, 3) without loading annotations.
+
+        Accepts a local CNDB file or HTTP(S) URL. The optional bead interval
+        is zero-based and excludes stop. For repeated access prefer load()
+        and xyz() so that the connection and directory can be reused.
+        """
+        from ._cndb_stream.paged import PagedCNDB
+        from ._cndb_stream.layout import frame_name
+        if not frame_name(str(frame)):
+            raise ValueError("Expected a numeric frame ID or t_ label.")
+        remote = _source_kind(source) == "remote"
+        reader = PagedCNDB(source if remote else Path(source).expanduser(), remote=remote,
+                           trajectory=trajectory, timeout=timeout, frames=[frame], annotations=False)
+        try:
+            return reader.get_coordinates(reader.frame_ids[0], start, stop)
+        finally:
+            reader.close()
+
+    @staticmethod
     def build_remote_index(source, output, *, trajectory, timeout=30):
         """Extract a 2.1 directory for one trajectory from a legacy indexed URL."""
         from ._cndb_stream.paged import build_remote_index
         return build_remote_index(source, output, trajectory=trajectory, timeout=timeout)
 
     @staticmethod
-    def repack(source, output, *, version, compression=True):
-        """Create a verified local 2.1 or 3.0 CNDB copy, never replacing an existing file."""
+    def repack(source, output, *, version, compression=None):
+        """Make a verified 2.1, 3.0 or 4.0 copy without overwriting an existing file."""
         from ._cndb_stream.repack import repack_cndb
         return repack_cndb(source, output, version=version, compression=compression)
+
+    @staticmethod
+    def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None):
+        """Write CNDB 4.0 one frame at a time in a context manager.
+
+        Supply a known frame count and call ``write(frame_id, xyz)`` in order.
+        Coordinate precision is inferred from the first frame unless specified.
+        """
+        from ._cndb_stream.direct_writer import writer
+        return writer(output, types=types, n_frames=n_frames, genomic_positions=genomic_positions,
+                      trajectory=trajectory, dtype=dtype)
 
     @staticmethod
     def convert(source=None, output=None, *, input_path=None, output_path=None, **kwargs):

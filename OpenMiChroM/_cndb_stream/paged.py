@@ -6,14 +6,15 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
 import h5py
 import numpy as np
 
 from .exceptions import CNDBFormatError
 from .http_file import RangeFile
-from .layout import Layout, child, format_info, frame_name, labels, packed, trajectory_names
-from .utils import sort_frame_ids
+from .layout import Layout, child, format_info, frame_name, labels, packed, remote_catalog, trajectory_names
+from .utils import sort_frame_ids, sort_trajectory_names
 
 
 def object_map(h5, stream):
@@ -34,8 +35,7 @@ def object_map(h5, stream):
     return index
 
 
-def _directory(h5, stream, group):
-    index = object_map(h5, stream)
+def _directory(index, group):
     path = group.name + "/spatial_position" if group.name != "/" else "/"
     if not isinstance(index.get(path), dict):
         raise CNDBFormatError("Missing trajectory in legacy index.")
@@ -53,7 +53,7 @@ def build_remote_index(source, output, *, trajectory, timeout=30):
         if not stream.etag:
             raise CNDBFormatError("A strong ETag is required for a detached index.")
         group = child(original, trajectory)
-        directory = _directory(original, stream, group)
+        directory = _directory(object_map(original, stream), group)
         ids = sort_frame_ids([k for k in directory if frame_name(k)])
         if not ids:
             raise CNDBFormatError("No frames to index.")
@@ -82,14 +82,16 @@ def _detached_directory(url, stream, group, timeout):
                 or attrs.get("size") != stream.size or attrs.get("trajectory") != group.name[1:]):
             raise CNDBFormatError("Index belongs to another file revision or trajectory.")
         ids = labels(child(index, "_cndb_offsets"), column=True)
-        return ids, reader.bytes_read
+        return ids, reader.bytes_read, reader.requests
 
 
 class PagedCNDB:
     index_cache_hit = False
 
-    def __init__(self, source, *, remote, trajectory=None, timeout=30, frames=None, directory_url=None):
+    def __init__(self, source, *, remote, trajectory=None, timeout=30, frames=None,
+                 directory_url=None, annotations=True):
         self.directory_bytes = 0
+        self.directory_requests = 0
         self.closed = False
         self.stack = ExitStack()
         self.data_bytes_read = self.index_bytes_read = 0
@@ -100,7 +102,22 @@ class PagedCNDB:
             h5 = self.stack.enter_context(h5py.File(self.file or source, "r"))
             self.format_metadata = format_info(h5)
             cube = packed(self.format_metadata)
-            if remote and trajectory is not None:
+            # Include discovery and decoding in the directory lookup. Do not
+            # walk all groups when the legacy index already names them.
+            before = self.bytes_read
+            started = perf_counter()
+            catalog = remote_catalog(h5) if remote else None
+            index = None
+            if (remote and frames is None and not directory_url and not cube
+                    and "_index" in h5 and "_cndb_offsets" not in h5 and catalog is None):
+                index = object_map(h5, self.file)
+                catalog = sort_trajectory_names([
+                    k for k in index["/"] if k not in ("", ".", "..") and "/" not in k
+                    and "\x00" not in k and f"/{k}/spatial_position" in index
+                ])
+            if catalog is not None:
+                self.trajectories = catalog
+            elif remote and trajectory is not None:
                 # Opening each group to classify it can cost hundreds of HTTP requests.
                 # Only the explicitly selected group needs to be opened.
                 if "/" in trajectory or trajectory not in h5:
@@ -119,20 +136,25 @@ class PagedCNDB:
             if not isinstance(group, h5py.Group):
                 raise CNDBFormatError("Expected a trajectory group.")
             self.indexed = "_index" in h5 or "_cndb_offsets" in group
-            before = self.bytes_read
             if frames is not None:
                 frames = [frames] if isinstance(frames, (str, int, np.integer)) else list(frames)
             directory = None
+
+            def directory_ready():
+                self.index_lookup_s = perf_counter() - started
+                self.index_bytes_read = self.bytes_read - before
+
             if directory_url:
                 if not remote or frames is not None or cube or "_cndb_offsets" in group or not trajectory:
                     raise ValueError("directory_url requires a legacy remote trajectory without frames=.")
-                directory, self.directory_bytes = _detached_directory(directory_url, self.file, group, timeout)
+                directory, self.directory_bytes, self.directory_requests = _detached_directory(
+                    directory_url, self.file, group, timeout)
                 self.indexed = True
-            elif (remote and frames is None and not cube and "_cndb_offsets" not in group
-                    and "_index" in h5):
-                directory = _directory(h5, self.file, group)
-            self.layout = Layout(group, cube, frames=frames, directory=directory)
-            self.index_bytes_read = self.bytes_read - before
+            elif index is not None and "_cndb_offsets" not in group:
+                directory = _directory(index, group)
+                del index
+            self.layout = Layout(group, cube, frames=frames, directory=directory,
+                                 directory_ready=directory_ready)
             self.n_beads = self.layout.n
             self.frame_ids = self.layout.ids
             if frames is not None and (cube or self.layout.table is not None):
@@ -144,6 +166,8 @@ class PagedCNDB:
                     raise CNDBFormatError("Unknown frame in selection.")
             self.n_frames = len(self.frame_ids)
             self.types = self.genomic_positions = None
+            if not annotations:
+                return
             for name, shape in (("types", (self.n_beads,)), ("_ndb_genomic_intervals", (self.n_beads, 2)),
                                 ("genomic_position", (self.n_beads, 2))):
                 if name not in group:
@@ -160,6 +184,10 @@ class PagedCNDB:
             raise
 
     @property
+    def http_requests(self):
+        return self.file.requests + self.directory_requests if self.file else 0
+
+    @property
     def bytes_read(self):
         return self.file.bytes_read + self.directory_bytes if self.file else 0
 
@@ -174,15 +202,27 @@ class PagedCNDB:
         ds = self.layout.cube
         if ds is None:
             ds = self.layout.dataset(key)
+        if self.file and (self.layout.direct or self.layout.cube is None):
             offset = ds.id.get_offset()
-            if self.file and offset is not None and ds.chunks is None:
+            if offset is not None and ds.chunks is None:
                 begin, end, _ = slice(start, stop).indices(self.n_beads)
                 width = ds.dtype.itemsize * 3
                 if begin >= end:
                     return np.empty((0, 3), dtype=ds.dtype)
-                raw = self.file.fetch(offset + begin*width, offset + end*width)
-                self.data_bytes_read += len(raw)
-                return np.frombuffer(raw, dtype=ds.dtype).reshape((-1, 3)).copy()
+                if self.layout.direct:
+                    offset += self.layout.rows[key] * self.n_beads * width
+                start_byte, stop_byte = offset + begin*width, offset + end*width
+                if start_byte < 0 or stop_byte > self.file.size:
+                    raise CNDBFormatError("Coordinate range exceeds file length.")
+                # Match RangeFile's upper bound even for exceptionally long chains.
+                result = np.empty((end - begin, 3), dtype=ds.dtype)
+                view = memoryview(result).cast("B")
+                limit = 64 * 1024**2
+                for pos in range(start_byte, stop_byte, limit):
+                    data = self.file.fetch(pos, min(pos + limit, stop_byte))
+                    view[pos-start_byte:pos-start_byte+len(data)] = data
+                    self.data_bytes_read += len(data)
+                return result
         before = self.bytes_read
         if self.layout.cube is None:
             result = ds[start:stop, :]

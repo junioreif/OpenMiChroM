@@ -117,7 +117,7 @@ class IndexedCNDB:
             if packed(self.format_metadata):
                 from .exceptions import UnsupportedCNDBVersionError
                 raise UnsupportedCNDBVersionError(
-                    "Legacy per-frame indexes cannot describe CNDB 3; use CndbTools.open()."
+                    "Legacy per-frame indexes cannot describe CNDB 3 or 4; use CndbTools.open()."
                 )
             self.current_trajectory = self._resolve_trajectory(trajectory)
             self._coordinate_index = self._resolve_coordinate_index()
