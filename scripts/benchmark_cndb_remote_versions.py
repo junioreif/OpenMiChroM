@@ -185,18 +185,21 @@ def compare(accession, base, *, trajectory=GROUP, repeats=6, warm=4, seed=420, i
     groups, sizes = None, {}
     for ver, url in urls.items():
         names, sizes[ver or "original"] = inventory(url, accession, ver)
-        if trajectory not in names or (groups is not None and names != groups):
+        if (trajectory is not None and trajectory not in names) or (groups is not None and names != groups):
             raise ValueError("Mismatched or missing trajectories.")
         groups = names
     n = warm + 2  # first full frame, warm full frames, separate region
-    frames = random.Random(seed).sample(range(1, COUNTS[accession][1]+1), repeats*n)
+    rng = random.Random(seed)
+    frames = rng.sample(range(1, COUNTS[accession][1]+1), repeats*n)
+    targets = [trajectory] * repeats if trajectory is not None else rng.sample(sorted(groups), repeats)
     results = {v or "original": [] for v in urls}
     order = list(urls)
-    for i in range(repeats):
+    for i, target in enumerate(targets):
         selected = frames[n*i:n*(i+1)]
         reference = None
         for version in order:
-            row, sample = trial(urls[version], trajectory, selected[:-1], version, selected[-1])
+            row, sample = trial(urls[version], target, selected[:-1], version, selected[-1])
+            row.update(trajectory=target, frame_bytes=sample[3][0].nbytes)
             if reference is None:
                 reference = sample
             else:
@@ -215,7 +218,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--original-only", action="store_true", help="Read the original directly from ENCODE")
     mode.add_argument("--include-v4", action="store_true", help="Also compare staged CNDB 4.0")
-    parser.add_argument("--trajectory", default=GROUP)
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--trajectory", default=GROUP)
+    target.add_argument("--random-trajectories", action="store_true",
+                        help="Choose distinct trajectories without replacement, one per trial")
     parser.add_argument("--repeats", type=int, default=6)
     parser.add_argument("--warm", type=int, default=4)
     parser.add_argument("--seed", type=int, default=420)
@@ -233,6 +239,7 @@ if __name__ == "__main__":
             parser.error("CNDB_BENCHMARK_URLS must be a JSON object.")
     if not args.original_only and not base:
         parser.error("Set CNDB_BENCHMARK_URL to the private server's base URL.")
-    print(json.dumps(compare(args.accession, base, trajectory=args.trajectory,
+    print(json.dumps(compare(args.accession, base,
+                             trajectory=None if args.random_trajectories else args.trajectory,
                              repeats=args.repeats, warm=args.warm, seed=args.seed,
                              include_v4=args.include_v4), indent=2))

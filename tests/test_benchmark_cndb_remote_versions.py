@@ -37,7 +37,7 @@ def archives(tmp_path, monkeypatch):
     return [path.name for path in tmp_path.glob("*.cndb")]
 
 
-def run(files, *, separate_links=False, **kwargs):
+def run(files, *, separate_links=False, repeats=3, **kwargs):
     with serve(files) as (server, url):
         thread = threading.Thread(target=server.serve_forever, args=(0.02,))
         thread.start()
@@ -46,7 +46,7 @@ def run(files, *, separate_links=False, **kwargs):
                      "3.0": url + "sample-3.0.cndb", "4.0": url + "sample-4.0.cndb"}
             with pytest.warns(LegacyCNDBVersionWarning):
                 report = bench.compare("sample", links if separate_links else url,
-                                       repeats=3, warm=1, **kwargs)
+                                       repeats=repeats, warm=1, **kwargs)
             assert url not in json.dumps(report)
             return report
         finally:
@@ -84,6 +84,15 @@ def test_paired_frames_and_index_timing(archives, include_v4):
     if include_v4:
         assert report["summary"]["4.0"]["region_requests"]["median"] == 1
         assert report["summary"]["4.0"]["region_bytes"]["median"] == 1200
+
+
+def test_random_trajectories_are_paired(archives):
+    report = run(archives, trajectory=None, include_v4=True, repeats=2)
+    expected = [row["trajectory"] for row in report["trials"]["original"]]
+    assert set(expected) == {bench.GROUP, "replica2_chr1"}
+    for rows in report["trials"].values():
+        assert [row["trajectory"] for row in rows] == expected
+        assert [row["frame_bytes"] for row in rows] == [128 * 12] * 2
 
 
 def test_reject_incomplete_archive_even_outside_selected_trajectory(archives):

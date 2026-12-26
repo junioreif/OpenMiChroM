@@ -196,6 +196,9 @@ and run from the checkout:
 To include 4.0, add ``--include-v4`` to both the staging and benchmarking
 commands, and append ``ENCFF161DID-4.0.cndb`` to the server's file list.
 Use a multiple of four trials to balance the order for four files.
+The default uses ``replica1_chr1``. Repeat with ``--random-trajectories``
+to sample distinct chromosome/replica groups. Set ``--seed`` to reproduce
+the selection. Each version is tested on the same trajectory and frame IDs.
 
 If the files have independent download links, set ``CNDB_BENCHMARK_URLS``
 instead of ``CNDB_BENCHMARK_URL``. Its value is a JSON object mapping
