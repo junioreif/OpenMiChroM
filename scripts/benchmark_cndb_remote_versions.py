@@ -20,6 +20,53 @@ from scripts.stage_encode_remote import ORIGINALS, versions
 COUNTS = {"ENCFF161DID": (438, 9999), "ENCFF837YND": (437, 9999)}
 
 
+def index_ranges(h5, trajectory, version):
+    """Locate the stored directory payload, excluding HDF5 traversal and decoding."""
+    if version is None:
+        table = child(h5, "_index")
+    else:
+        name = "_cndb_offsets" if version == "2.1" else "frame_ids"
+        table = child(child(h5, trajectory), name)
+    nbytes = table.id.get_storage_size()
+    if not 0 < nbytes <= 64 * 1024**2:
+        raise ValueError("Invalid or oversized ENCODE directory.")
+    if table.chunks is None:
+        start = table.id.get_offset()
+        if start is None:
+            raise ValueError("Expected a contiguous ENCODE directory.")
+        return [(start, start + nbytes)]
+    chunks = table.id.get_num_chunks()
+    if not 0 < chunks <= 4096:
+        raise ValueError("Unexpected number of ENCODE directory chunks.")
+    spans = []
+    for item in sorted((table.id.get_chunk_info(i) for i in range(chunks)),
+                       key=lambda c: c.byte_offset):
+        start, end = item.byte_offset, item.byte_offset + item.size
+        if spans and spans[-1][1] == start:
+            spans[-1] = (spans[-1][0], end)
+        else:
+            spans.append((start, end))
+    if sum(end - start for start, end in spans) != nbytes:
+        raise ValueError("Incomplete directory ranges.")
+    return spans
+
+
+def index_transfer(url, trajectory, version):
+    """Re-fetch exact index bytes over the established connection. No page cache."""
+    with RangeFile(url, timeout=90) as stream, h5py.File(stream, "r") as h5:
+        if format_info(h5)["cndb_format_version"] != version:
+            raise ValueError("Version changed between trials.")
+        spans = index_ranges(h5, trajectory, version)
+        before = stream.bytes_read
+        requests = stream.requests
+        start = perf_counter()
+        for begin, end in spans:
+            stream.fetch(begin, end)
+        return dict(index_transfer_s=perf_counter() - start,
+                    index_payload_bytes=stream.bytes_read - before,
+                    index_transfer_requests=stream.requests - requests)
+
+
 def trial(url, trajectory, ids, version, region_id):
     """First read includes opening the URL with no hints about requested frames."""
     start = perf_counter()
@@ -51,14 +98,23 @@ def trial(url, trajectory, ids, version, region_id):
                       region_payload_bytes=region.nbytes, region_s=times[-1],
                       region_requests=requests[-1], region_bytes=sizes[-1],
                       total_requests=after["http_requests"], total_bytes=after["bytes_read"])
-        return result, (reader.frame_ids, reader.types, reader.genomic_positions, coordinates, region)
+        sample = (reader.frame_ids, reader.types, reader.genomic_positions, coordinates, region)
+    # Independently open by known ID. For legacy files this can skip the
+    # global object index. This measurement is NOT added to cold_s.
+    start = perf_counter()
+    direct = CndbTools.read_frame(url, ids[-1], trajectory=trajectory, timeout=90)
+    result["single_frame_s"] = perf_counter() - start
+    np.testing.assert_array_equal(direct, coordinates[-1][0])
+    result.update(index_transfer(url, trajectory, version))
+    return result, sample
 
 
 def summary(rows):
     def describe(values):
         median, p95 = np.percentile(values, (50, 95))
         return {"median": float(median), "p95": float(p95)}
-    scalar = ("index_lookup_s", "index_bytes", "open_s", "open_requests",
+    scalar = ("index_lookup_s", "index_bytes", "index_transfer_s", "index_payload_bytes",
+              "index_transfer_requests", "single_frame_s", "open_s", "open_requests",
               "first_read_s", "first_read_requests", "first_read_bytes",
               "cold_s", "cold_bytes", "cold_requests", "region_s", "region_requests",
               "region_bytes", "region_payload_bytes")

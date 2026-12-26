@@ -187,7 +187,11 @@ same randomly selected full frames in each format. It rotates the order,
 checks the returned data and reports individual times, medians and p95.
 ``cold_s`` includes opening, index lookup, metadata and the first frame.
 ``index_lookup_s`` includes discovery and decoding and can reuse pages fetched during
-that open. ``warm_s`` measures different frames on the same open connection.
+that open. ``index_transfer_s`` separately requests only the directory's
+stored bytes, after locating it on a new connection. It includes HTTP latency
+but excludes connection setup and decoding. It is not added to ``cold_s``.
+``single_frame_s`` opens a fresh connection to read a known ID without
+annotations. ``warm_s`` measures different frames on the same open connection.
 ``region_s`` measures up to 100 contiguous beads on another frame.
 The client uses no local data or index files. Server caches are not flushed.
 Stop the server after testing. To measure just the published original from

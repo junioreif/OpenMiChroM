@@ -76,6 +76,11 @@ def test_paired_frames_and_index_timing(archives, include_v4):
             assert row["total_bytes"] == row["cold_bytes"] + sum(row["warm_bytes"]) + row["region_bytes"]
             assert row["region_beads"] == 100 and row["region_payload_bytes"] == 1200
             assert row["region_s"] >= 0
+            assert row["index_payload_bytes"] > 0
+            assert row["index_transfer_requests"] == 1
+            assert row["index_transfer_s"] >= 0 and row["single_frame_s"] >= 0
+    for version in ("3.0", "4.0") if include_v4 else ("3.0",):
+        assert report["summary"][version]["index_payload_bytes"]["median"] == 9 * 8
     if include_v4:
         assert report["summary"]["4.0"]["region_requests"]["median"] == 1
         assert report["summary"]["4.0"]["region_bytes"]["median"] == 1200
