@@ -1,4 +1,5 @@
 """Native CNDB 5.0 coordinate blocks. No HDF5 or external codec required."""
+from bisect import bisect_right
 import struct
 from tempfile import SpooledTemporaryFile
 import zlib
@@ -59,21 +60,50 @@ def _crc(payload, row, tile):
 
 
 class TileWriter:
-    """Buffer one trajectory, then lay out equal-stride independently readable slots."""
+    """Bound padding caused by outliers without keeping an index per frame."""
 
     def __init__(self, n):
         self.width = _width(n)
-        self.sizes = [0] * ((n + self.width - 1) // self.width)
+        self.tiles = (n + self.width - 1) // self.width
+        self.span = 1
+        self.windows = []
         self.buffer = SpooledTemporaryFile(max_size=64 * 1024**2)
         self.rows = 0
 
     def append(self, data):
+        if self.rows % self.span == 0:
+            # Merge neighboring maxima, keeping at most 64 small vectors even
+            # when the simulation length is unknown at the first write.
+            if len(self.windows) == 64:
+                self.windows = [[max(a, b) for a, b in zip(left, right)]
+                                for left, right in zip(self.windows[::2], self.windows[1::2])]
+                self.span *= 2
+            self.windows.append([0] * self.tiles)
+        sizes = self.windows[-1]
         for i, begin in enumerate(range(0, len(data), self.width)):
             payload = _encode(data[begin:begin + self.width])
-            self.sizes[i] = max(self.sizes[i], len(payload) + _BLOCK.size)
+            sizes[i] = max(sizes[i], len(payload) + _BLOCK.size)
             self.buffer.write(_BLOCK.pack(len(payload), _crc(payload, self.rows, i)))
             self.buffer.write(payload)
         self.rows += 1
+
+    def _segments(self):
+        sizes = list(map(max, zip(*self.windows)))
+        total = self.rows * sum(sizes)
+        segments, used, start = [], 0, 0
+        for window in self.windows:
+            end = min(start + self.span, self.rows)
+            used += (end - start) * sum(window)
+            if segments and segments[-1][1] == window:
+                segments[-1][0] = end
+            else:
+                segments.append([end, window])
+            start = end
+        # Do not penalize ordinary trajectories with a large directory.
+        overhead = len(segments) * (16 + 8 * self.tiles)
+        if overhead <= 16384 and total - used > max(4096, total * 0.03, 2 * overhead):
+            return segments
+        return [[self.rows, sizes]]
 
     def finish(self, output, values, prefix, n, dtype):
         entry = describe(values, prefix, n, dtype)
@@ -84,17 +114,28 @@ class TileWriter:
             check_span(output.tell(), len(payload), output.tell() + len(payload))
             entry["ids"] = [output.tell(), len(payload)]
             output.write(payload)
-        entry.update(offset=output.tell(), slots=self.sizes)
+        segments = self._segments()
+        entry["offset"] = output.tell()
+        if len(segments) == 1:
+            entry["slots"] = segments[0][1]
+        else:
+            entry["segments"] = segments
         self.buffer.seek(0)
-        for _ in range(self.rows):
-            for length in self.sizes:
+        start = 0
+        for end, sizes in segments:
+            self._flush(output, end - start, sizes)
+            start = end
+        return entry
+
+    def _flush(self, output, count, sizes):
+        for _ in range(count):
+            for length in sizes:
                 header = self.buffer.read(_BLOCK.size)
                 size, _crc32 = _BLOCK.unpack(header)
                 payload = self.buffer.read(size)
                 if len(payload) != size:
                     raise CNDBFormatError("Incomplete temporary block.")
                 output.write(header + payload + bytes(length - size - _BLOCK.size))
-        return entry
 
 
 class BinarySeries(Series):
@@ -104,18 +145,28 @@ class BinarySeries(Series):
         super().__init__(entry)
         self.read = read
         self.width = _width(self.n)
-        slots = entry.get("slots")
-        if not isinstance(slots, list) or len(slots) != (self.n + self.width - 1) // self.width:
-            raise CNDBFormatError("Invalid binary tile count.")
-        self.bounds = [0]
-        for i, length in enumerate(slots):
-            n = min(self.width, self.n - i * self.width)
-            if type(length) is not int or not _BLOCK.size < length <= _BLOCK.size + 3*n*self.dtype.itemsize:
-                raise CNDBFormatError("Invalid binary tile width.")
-            self.bounds.append(self.bounds[-1] + length)
-        self.stride = self.bounds[-1]
+        if ("slots" in entry) == ("segments" in entry):
+            raise CNDBFormatError("Expected exactly one CNDB slot layout.")
+        segments = entry.get("segments", [[self.count, entry.get("slots")]])
+        if not isinstance(segments, list) or not 1 <= len(segments) <= 64:
+            raise CNDBFormatError("Invalid binary segment count.")
+        self.ends, self.parts, self.volume = [], [], 0
+        start = 0
+        for segment in segments:
+            if not isinstance(segment, list) or len(segment) != 2:
+                raise CNDBFormatError("Invalid binary segment.")
+            end, slots = segment
+            if type(end) is not int or not start < end <= self.count:
+                raise CNDBFormatError("Invalid binary segment end.")
+            bounds = self._bounds(slots)
+            self.parts.append((start, self.volume, bounds))
+            self.ends.append(end)
+            self.volume += (end - start) * bounds[-1]
+            start = end
+        if start != self.count:
+            raise CNDBFormatError("Incomplete binary segment coverage.")
         self.offset = entry.get("offset")
-        check_span(self.offset, self.stride * self.count, size, limit=size)
+        check_span(self.offset, self.volume, size, limit=size)
         if self.offset < NATIVE_SIZE:
             raise CNDBFormatError("Binary coordinate slots overlap the directory.")
         if not self.step:
@@ -124,29 +175,48 @@ class BinarySeries(Series):
                 raise CNDBFormatError("Missing binary frame IDs.")
             self.set_ids(inflate(read(*span), self.count * 8))
 
-    def coordinates(self, row, start, stop):
+    def _bounds(self, slots):
+        if not isinstance(slots, list) or len(slots) != (self.n + self.width - 1) // self.width:
+            raise CNDBFormatError("Invalid binary tile count.")
+        bounds = [0]
+        for i, length in enumerate(slots):
+            n = min(self.width, self.n - i * self.width)
+            if type(length) is not int or not _BLOCK.size < length <= _BLOCK.size + 3*n*self.dtype.itemsize:
+                raise CNDBFormatError("Invalid binary tile width.")
+            bounds.append(bounds[-1] + length)
+        return bounds
+
+    def check_row(self, row):
+        self.coordinates(row, None, None, check_only=True)
+
+    def coordinates(self, row, start, stop, *, check_only=False):
         begin, end, _ = slice(start, stop).indices(self.n)
         if end <= begin:
             return np.empty((0, 3), dtype=self.dtype)
         first, last = begin // self.width, (end - 1) // self.width
-        offset = self.offset + row * self.stride + self.bounds[first]
-        length = self.bounds[last + 1] - self.bounds[first]
+        start_row, base, bounds = self.parts[bisect_right(self.ends, row)]
+        offset = self.offset + base + (row - start_row) * bounds[-1] + bounds[first]
+        length = bounds[last + 1] - bounds[first]
         # All selected slots are adjacent: only one range for a whole frame.
-        packed = self.read(offset, length, limit=MAX_FRAME + len(self.bounds)*_BLOCK.size)
-        result = np.empty((end - begin, 3), dtype=self.dtype)
+        packed = self.read(offset, length, limit=MAX_FRAME + len(bounds)*_BLOCK.size)
+        result = None if check_only else np.empty((end - begin, 3), dtype=self.dtype)
         for tile in range(first, last + 1):
-            pos = self.bounds[tile] - self.bounds[first]
+            pos = bounds[tile] - bounds[first]
             length, checksum = _BLOCK.unpack_from(packed, pos)
-            if length + _BLOCK.size > self.bounds[tile + 1] - self.bounds[tile]:
+            if length + _BLOCK.size > bounds[tile + 1] - bounds[tile]:
                 raise CNDBFormatError("Binary payload exceeds tile size.")
             payload_end = pos + _BLOCK.size + length
             data = packed[pos + _BLOCK.size:payload_end]
-            if any(packed[payload_end:self.bounds[tile + 1] - self.bounds[first]]):
+            if any(packed[payload_end:bounds[tile + 1] - bounds[first]]):
                 raise CNDBFormatError("Nonzero binary slot padding.")
             if _crc(data, row, tile) != checksum:
                 raise CNDBFormatError("Binary coordinate checksum mismatch.")
             left = tile * self.width
             n = min(self.width, self.n - left)
+            if check_only:
+                if not (self.dtype.itemsize - 2) * n * 3 < length <= self.dtype.itemsize * n * 3:
+                    raise CNDBFormatError("Invalid binary tile size.")
+                continue
             a, b = max(begin, left), min(end, left + n)
             result[a - begin:b - begin] = _decode(data, n, self.dtype)[a - left:b - left]
         return result

@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
-from OpenMiChroM._cndb_stream.archive import HYBRID, NATIVE, SIZE, Series, read_directory
+from OpenMiChroM._cndb_stream.archive import HYBRID, NATIVE, SIZE, read_directory
 from OpenMiChroM._cndb_stream.filters import hdf5_filter_pipeline_supported
 from OpenMiChroM._cndb_stream.utils import sort_trajectory_names
 
@@ -209,8 +209,8 @@ def _inspect_archive(info, handle, page):
     from OpenMiChroM._cndb_stream.access import ArchiveReader
 
     magic, catalog = read_directory(page, info.file_size)
-    name, entry = next(iter(catalog["trajectories"].items()))
-    reader = ArchiveReader(handle, info.is_remote, name, [Series(entry).first], False, perf_counter())
+    name = next(iter(catalog["trajectories"]))
+    reader = ArchiveReader(handle, info.is_remote, name, None, False, perf_counter(), inspect_only=True)
     info.detected_hdf5 = magic == HYBRID
     info.file_type = "cndb"
     info.layout = "cndb-hybrid-v4.1" if magic == HYBRID else "cndb-binary-v5"

@@ -110,6 +110,27 @@ def _write(layout, dest, version, compression):
         table.attrs["prefix"] = prefix
 
 
+def _source_layout(src):
+    """Validate the entire input before reserving HDF5 field names for conversion."""
+    metadata = format_info(src)
+    old = packed(metadata)
+    reserved = _RESERVED | ({"_cndb_chunks"} if metadata["cndb_format_version"] == "4.1" else set())
+    names = trajectory_names(src, old)
+    groups = names or ["/"]
+    for name in groups:
+        group = src[name]
+        if old and ("spatial_position" in group or any(frame_name(k) for k in group)):
+            raise CNDBFormatError("Cannot repack mixed packed and numeric frames.")
+        if not old and ("coordinates" in group or "frame_ids" in group):
+            raise CNDBFormatError("Cannot discard reserved coordinate metadata.")
+        if not names and ("spatial_position" in src or any(
+                isinstance(child(src, k), h5py.Group) and
+                ("spatial_position" in src[k] or "coordinates" in src[k])
+                for k in src if not frame_name(k))):
+            raise CNDBFormatError("Cannot repack mixed simple and nested trajectories.")
+    return names, old, reserved
+
+
 def repack_cndb(source, output, *, version, compression=None, fast_start=False):
     """Write a verified copy. CNDB 3.0 defaults to gzip; 4.0 requires contiguous storage."""
     from . import fast_start as fast
@@ -134,22 +155,8 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
             return _restore_binary(source, output, fast_start)
     with TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory, h5py.File(source, "r") as src:
         staged = Path(directory) / "staged.cndb"
-        metadata = format_info(src)
-        old = packed(metadata)
-        reserved = _RESERVED | ({"_cndb_chunks"} if metadata["cndb_format_version"] == "4.1" else set())
-        names = trajectory_names(src, old)
+        names, old, reserved = _source_layout(src)
         groups = names or ["/"]
-        for name in groups:
-            group = src[name]
-            if old and ("spatial_position" in group or any(frame_name(k) for k in group)):
-                raise CNDBFormatError("Cannot repack mixed packed and numeric frames.")
-            if not old and ("coordinates" in group or "frame_ids" in group):
-                raise CNDBFormatError("Cannot discard reserved coordinate metadata.")
-            if not names and ("spatial_position" in src or any(
-                    isinstance(child(src, k), h5py.Group) and
-                    ("spatial_position" in src[k] or "coordinates" in src[k])
-                    for k in src if not frame_name(k))):
-                raise CNDBFormatError("Cannot repack mixed simple and nested trajectories.")
         if version == "5.0":
             _write_binary(src, staged, names, old, reserved)
             _check_archive(src, staged, groups, old)
@@ -275,9 +282,32 @@ def _snapshot(obj, skip, seen, depth=0):
     return node
 
 
+def _binary_parts(layout, root, reserved, seen):
+    """Separate the trajectory annotations from a flat file's global header."""
+    prefix, numbers = _frame_info(layout)
+    nested = layout.group.name != "/"
+    if layout.cube is None and nested and layout.spatial.attrs:
+        raise CNDBFormatError("Cannot discard spatial_position attributes.")
+    skip = reserved | (set() if layout.cube is not None else set(layout.ids))
+    tree = _snapshot(layout.group, skip, seen)
+    if not nested:
+        root["attrs"], tree["attrs"] = tree["attrs"], {}
+        if "Header" in tree["children"]:
+            root["children"]["Header"] = tree["children"].pop("Header")
+    return prefix, numbers, tree
+
+
+def _encode_series(layout, stream, numbers, prefix):
+    from .binary import TileWriter
+    tiles = TileWriter(layout.n)
+    with tiles.buffer:
+        for frame in _frames(layout):
+            tiles.append(frame)
+        return tiles.finish(stream, numbers, prefix, layout.n, layout.dtype)
+
+
 def _write_binary(src, path, names, old, reserved):
     from .archive import NATIVE, NATIVE_SIZE, write_directory
-    from .binary import TileWriter
     from .metadata import group, write_tree
     catalog = {"trajectories": {}}
     seen = set()
@@ -286,20 +316,8 @@ def _write_binary(src, path, names, old, reserved):
         stream.write(bytes(NATIVE_SIZE))
         for name in names or ["/"]:
             layout = Layout(src[name], old)
-            prefix, numbers = _frame_info(layout)
-            if layout.cube is None and names and layout.spatial.attrs:
-                raise CNDBFormatError("Cannot discard spatial_position attributes.")
-            skip = reserved | (set() if old else set(layout.ids))
-            tree = _snapshot(src[name], skip, seen)
-            if not names:
-                root["attrs"], tree["attrs"] = tree["attrs"], {}
-                if "Header" in tree["children"]:
-                    root["children"]["Header"] = tree["children"].pop("Header")
-            tiles = TileWriter(layout.n)
-            with tiles.buffer:
-                for frame in _frames(layout):
-                    tiles.append(frame)
-                entry = tiles.finish(stream, numbers, prefix, layout.n, layout.dtype)
+            prefix, numbers, tree = _binary_parts(layout, root, reserved, seen)
+            entry = _encode_series(layout, stream, numbers, prefix)
             write_tree(entry, stream, tree)
             catalog["trajectories"][name] = entry
         for key in ("format", "format_version", "_cndb_trajectories"):

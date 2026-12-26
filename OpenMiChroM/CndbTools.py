@@ -699,11 +699,37 @@ class cndbTools:
         return repack_cndb(source, output, version=version, compression=compression, fast_start=fast_start)
 
     @staticmethod
-    def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None,
+    def combine(sources, output, *, chromosomes=None, synchronized=True):
+        """Gather local chromosomes into a new CNDB 5 file, without joining time axes.
+
+        Map (replica, chromosome[, copy]) to a path or (path, trajectory).
+        Alternatively map replica numbers to filenames with one {index}
+        placeholder and pass the complete chain order in chromosomes. Frame
+        IDs, time arrays and declared coordinate units must be consistent
+        within each replica unless synchronized=False.
+        """
+        from ._cndb_stream.assembly import combine
+        return combine(sources, output, chromosomes=chromosomes, synchronized=synchronized)
+
+    @staticmethod
+    def extract(source, output, *, trajectory=None):
+        """Save one local CNDB trajectory as a standalone native 5.0 archive."""
+        from ._cndb_stream.assembly import extract
+        return extract(source, output, trajectory=trajectory)
+
+    @staticmethod
+    def catalog(source, *, timeout=30):
+        """List CNDB 5 trajectories and identities without loading any frames."""
+        from ._cndb_stream.assembly import catalog
+        return catalog(source, remote=_source_kind(source) == "remote", timeout=timeout)
+
+    @staticmethod
+    def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=None, dtype=None,
                fast_start=False, version="4.0"):
         """Write CNDB 4.0, hybrid 4.1 or native 5.0 one frame at a time.
 
-        Supply a known frame count and call ``write(frame_id, xyz)`` in order.
+        Call ``write(frame_id, xyz)`` in order. Only 5.0 can omit n_frames.
+        The file is published on successful close, not while the run is live.
         Coordinate precision is inferred from the first frame unless specified.
         """
         from ._cndb_stream.direct_writer import writer

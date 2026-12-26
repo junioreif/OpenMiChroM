@@ -126,9 +126,9 @@ HDF5 file from a 5.0 archive, use:
 
    CndbTools.repack("run-5.cndb", "restored.cndb", version="4.0")
 
-To write a new trajectory one frame at a time, specify the final count.
-The default is 4.0. Pass ``version="4.1"`` or ``version="5.0"`` to
-``CndbTools.writer`` to use either experimental archive.
+To write one trajectory, use ``CndbTools.writer``. Specify the final count
+for HDF5 (4.0, the default, or 4.1). For native 5.0, you can omit
+``n_frames`` if the simulation length is unknown.
 IDs must increase but need not be consecutive. Each frame must have the same
 shape and float32 or float64 dtype. The file appears only on successful close:
 
@@ -143,6 +143,84 @@ shape and float32 or float64 dtype. The file appears only on successful close:
        out.write(20, xyz + 1)
 
    second = CndbTools.read_frame("example.cndb", 20)
+
+One chromosome or a whole nucleus
+----------------------------------
+
+One chromosome can stay in a standalone file. No replica number, external
+index or assembly step is required. Here the simulation stops after two
+frames. The file is ready for streaming when the context manager closes.
+
+.. code-block:: python
+
+   import numpy as np
+   from OpenMiChroM import CndbTools
+
+   xyz = np.array([[0, 0, 0], [1, 0, 0]], dtype="float32")
+   with CndbTools.writer("chr1.cndb", types=["A1", "B2"], version="5.0") as out:
+       out.write(10, xyz)
+       out.write(20, xyz + 1)
+   frame = CndbTools.read_frame("chr1.cndb", 20)
+
+If each chromosome has its own file, ``combine`` creates a single CNDB 5
+archive. It keeps trajectories separate: it does **not** join their time
+axes, renumber frames, concatenate beads or transform coordinates. Each
+key identifies a replica, chromosome and optional copy. Use the same
+replica number for chains from the same run.
+
+.. code-block:: python
+
+   sources = {
+       (1, "chr1", "A"): "run1/maternal.cndb",
+       (1, "chr1", "B"): "run1/paternal.cndb",
+       (2, "chr1", "A"): "run2/maternal.cndb",
+       (2, "chr1", "B"): "run2/paternal.cndb",
+   }
+   CndbTools.combine(sources, "ensemble.cndb")
+   print(CndbTools.catalog("ensemble.cndb"))
+   name = "replica1_chr1_copyB"
+   frame = CndbTools.read_frame("ensemble.cndb", 0, trajectory=name)
+   CndbTools.extract("ensemble.cndb", "copyB.cndb", trajectory=name)
+
+For a single copy use a key like ``(1, "chr2")`` (name: ``replica1_chr2``).
+To select from an existing multi-trajectory source, use a value such as
+``("old.cndb", "replica1_chr2")`` instead of a path alone.
+``combine`` and ``extract`` require closed local files. They can use supported
+HDF5 trajectories or copy native coordinate blocks without recompression.
+They never overwrite an existing file. ``catalog`` accepts a local CNDB 5
+file or a range-capable URL and reads no coordinates or annotations.
+
+For numbered files written by ``SaveStructure``, supply the chain order
+once. The number in ``traj_0.cndb`` is a **zero-based chain index**, not
+a chromosome identifier. This example assumes paired autosomes, followed
+by X and Y. Change the list to match your actual simulation.
+
+.. code-block:: python
+
+   order = [(f"chr{i}", copy) for i in range(1, 23) for copy in ("A", "B")]
+   order += ["chrX", "chrY"]
+   runs = {1: "run1/traj_{index}.cndb", 2: "run2/traj_{index}.cndb"}
+   CndbTools.combine(runs, "nuclei.cndb", chromosomes=order)
+
+This creates 92 trajectories. Use exactly one ``{index}`` in the filename.
+Missing or extra numbered files stop the assembly. To combine a subset,
+map the files explicitly as in the first example.
+
+The catalog sorts by replica, chromosome and copy. For numbered files
+it also preserves the original chain index. To recover the order in run 1:
+
+.. code-block:: python
+
+   records = CndbTools.catalog("nuclei.cndb")
+   run1 = sorted((r for r in records if r["replica"] == 1),
+                 key=lambda r: r["chain_index"])
+
+By default numeric frame IDs and any time arrays must agree **within each
+replica**. Conflicting ``coordinate_units`` declarations are rejected; no
+coordinates are rescaled. The two replicas may have different lengths.
+Use ``synchronized=False`` only when grouping independent trajectories.
+Matching IDs do not establish a common time origin or coordinate system.
+If the files do not declare units, check them before combining.
 
 Fast start for immutable archives
 ---------------------------------
@@ -204,7 +282,8 @@ For typical frames on a range-capable server without redirects:
      - 1 request
 
 These counts assume a full frame or one contiguous bead range fitting a
-64 MiB response. Opening with annotations, redirects, or requesting
+64 MiB response and an inline directory. A large 5.0 directory adds one
+request for the selected descriptor page. Opening with annotations, redirects, or requesting
 multiple disjoint regions can require more requests. 4.0 fast start can
 read exactly the selected coordinate bytes; 4.1 decompresses the entire
 frame even for a small region. In 5.0, no previous frame is needed to
@@ -214,7 +293,9 @@ increase its size.
 
 Both formats are for **immutable** files. Write a new copy after edits.
 4.1 uses a 16 KiB HDF5 user block and 5.0 reserves 32 KiB at the front.
-Oversized directories and frames larger than 64 MiB are rejected.
+In 5.0, descriptors that exceed the initial directory are paged. The
+names and page references must still fit in 32 KiB. Frames larger than
+64 MiB are rejected.
 For 5.0, plan temporary storage for one compressed trajectory at a time:
 after 64 MiB the writer uses a temporary file to determine slot sizes.
 The native reader and writer do not import h5py. The OpenMiChroM package

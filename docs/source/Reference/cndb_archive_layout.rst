@@ -72,17 +72,48 @@ The chunk map is a snapshot. A file edited through HDF5 must be repacked.
 5.0: native binary
 ===================
 
-No HDF5 structures are present. If IDs are irregular, ``ids`` locates a
+No HDF5 structures are present. A small directory stores descriptors directly
+in ``trajectories``. When the directory includes a ``pages`` list, each
+``trajectories`` value is instead a zero-based index into that list. A page
+record is ``[absolute_offset, byte_length, crc32]``. Read only the selected
+page, check its CRC32 over the stored bytes, then inflate its zlib-compressed
+JSON mapping from trajectory names to descriptors. Each page contains
+1 to 128 entries and at most 2 MiB uncompressed. Require exactly the names
+assigned to that page, in directory order. Pages do not overlap.
+
+Descriptors written by ``combine`` have an ``identity`` triple (integer replica,
+chromosome label, copy label or null) and a ``source_trajectory`` name, not a
+filesystem path. Numbered input files also carry the original zero-based
+``chain_index`` within the replica, independent of catalog order.
+A source's global annotation tree is kept in the trajectory's
+reserved ``_cndb_source`` subgroup. Extraction restores it as the global tree.
+An unlabelled single simulation needs neither an identity nor a group name.
+
+If IDs are irregular, ``ids`` locates a
 zlib-compressed vector of ``count`` signed int64 IDs. Otherwise no separate
 ID page is required. Each trajectory includes ``offset``, the start of
-its coordinate volume, and ``slots``, a vector of byte lengths.
+its coordinate volume, and exactly one of these fields:
+
+* ``slots``: a single vector of byte lengths for the whole trajectory.
+* ``segments``: at most 64 consecutive ``[end_row, slots]`` pairs. Ends are
+  exclusive, strictly increasing, and the last is ``count``. The first
+  segment begins at row zero. No segment depends on a previous frame.
+
+The writer chooses segments only when the padding saved justifies the
+extra descriptors. This limits the effect of poorly compressible outliers.
+Earlier experimental readers that only support inline descriptors and
+one slot vector must be updated to read paged or segmented archives.
 
 Split each frame into consecutive blocks. Set the block count to
 ``ceil(beads / 1600)`` and the width to ``ceil(beads / block_count)``.
-Clamp the last block to the bead count. Each block has a fixed slot size
-across frames, equal to the largest encoded size at that block position.
-The frame stride is the sum of all slot sizes. Slot *j* in row *r* starts
-at ``offset + r * stride + sum(slots[:j])``. Read adjacent slots in one
+Clamp the last block to the bead count. Within each segment, the size
+of a slot is the maximum encoded length at that position including the
+8-byte block header. The stride is the sum of the slot sizes. The first
+segment starts at ``offset``; subsequent segments immediately follow the
+previous segment's ``row_count * stride`` bytes. Slot *j* in row *r* starts at
+``segment_offset + (r - start_row) * stride + sum(slots[:j])``. Use the
+absolute, zero-based trajectory row for the CRC, not the segment-relative
+row or the public frame ID. Read adjacent slots in one
 request. Each starts with two unsigned 32-bit words: payload length and
 CRC32. The checksum covers the concatenation of the row and block numbers
 as two unsigned 32-bit words followed by the payload. Zero padding fills

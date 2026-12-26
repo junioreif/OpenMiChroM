@@ -1,4 +1,5 @@
 """Atomic single-trajectory writers with a shared frame validation contract."""
+from array import array
 from contextlib import contextmanager
 import json
 import os
@@ -26,8 +27,10 @@ class _Frames:
         self._group = group
         self._tiles = tiles
         self._hybrid = hybrid
-        self._ids = (np.empty(count, dtype="<i8") if tiles is not None else
-                     group.create_dataset("frame_ids", (count,), dtype="<i8"))
+        if tiles is None:
+            self._ids = group.create_dataset("frame_ids", (count,), dtype="<i8")
+        else:
+            self._ids = array("q") if count is None else np.empty(count, dtype="<i8")
         self._shape = (count, beads, 3)
         self._dtype = None if dtype is None else _coordinate_dtype(dtype)
         self._coords = None
@@ -39,7 +42,7 @@ class _Frames:
         closed = self._tiles.buffer.closed if self._tiles is not None else not self._group.id.valid
         if closed:
             raise ValueError("Writer is closed.")
-        if self._row >= self._shape[0]:
+        if self._row >= (self._shape[0] or 10_000_000):
             raise ValueError("More frames than n_frames.")
         key = _integer(frame_id)
         if not self._previous < key < 2**63:
@@ -52,7 +55,10 @@ class _Frames:
         if data.dtype != self._dtype:
             raise TypeError(f"Expected {self._dtype} coordinates, got {data.dtype}.")
         # Allocate the small ID table before the contiguous coordinate volume.
-        self._ids[self._row] = key
+        if self._shape[0] is None:
+            self._ids.append(key)
+        else:
+            self._ids[self._row] = key
         if self._tiles is not None:
             self._tiles.append(data)
         else:
@@ -67,7 +73,7 @@ class _Frames:
 
 
 @contextmanager
-def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None,
+def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=None, dtype=None,
            fast_start=False, version="4.0"):
     """Write exactly n_frames via write(id, xyz), publishing on successful exit only.
 
@@ -81,8 +87,10 @@ def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, 
     output = Path(output)
     if os.path.lexists(output):
         raise FileExistsError(output)
-    count = _integer(n_frames)
-    if not 1 <= count <= 10_000_000:
+    if n_frames is None and version != "5.0":
+        raise TypeError("n_frames is required for HDF5 writers.")
+    count = None if n_frames is None else _integer(n_frames)
+    if count is not None and not 1 <= count <= 10_000_000:
         raise ValueError("Expected 1 to 10,000,000 frames.")
     labels = np.asarray(types)
     if labels.ndim != 1 or not len(labels):
@@ -114,7 +122,9 @@ def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, 
                 stream.write(bytes(NATIVE_SIZE))
                 frames = _Frames(None, count, len(labels), dtype, tiles=tiles)
                 yield frames
-                if frames._row != count:
+                if not frames._row:
+                    raise ValueError("Expected at least one frame.")
+                if count is not None and frames._row != count:
                     raise ValueError(f"Expected {count} frames, received {frames._row}.")
                 entry = tiles.finish(stream, frames._ids, "", len(labels), frames._dtype)
                 tree = new_group()

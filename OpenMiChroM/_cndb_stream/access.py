@@ -51,7 +51,7 @@ class ArchiveReader:
     indexed = True
     closed = False
 
-    def __init__(self, handle, remote, trajectory, frames, annotations, started):
+    def __init__(self, handle, remote, trajectory, frames, annotations, started, *, inspect_only=False):
         self.file = handle if remote else None
         self.handle = handle
         self.size = handle.size if remote else handle.seek(0, 2)
@@ -60,7 +60,7 @@ class ArchiveReader:
         else:
             handle.seek(0)
             page = handle.read(2 * SIZE)
-        magic, self.catalog = read_directory(page, self.size)
+        magic, self.catalog = read_directory(page, self.size, self.read)
         self.minimum = NATIVE_SIZE if magic == NATIVE else SIZE
         entries = self.catalog["trajectories"]
         self.trajectories = [] if "/" in entries else list(entries)
@@ -80,10 +80,11 @@ class ArchiveReader:
                                 "cndb_format_version": "5.0" if magic == NATIVE else "4.1"}
         if isinstance(frames, (int, str, np.integer)):
             frames = [frames]
-        self.frame_ids = self.series.keys(frames)
+        self.frame_ids = [] if inspect_only else self.series.keys(frames)
         # A hybrid chunk spans one frame; native slots span one bead block.
         self.block_beads = getattr(self.series, "width", self.series.n)
-        self.n_frames, self.n_beads = len(self.frame_ids), self.series.n
+        self.n_frames = self.series.count if inspect_only else len(self.frame_ids)
+        self.n_beads = self.series.n
         self.index_bytes_read = self.bytes_read
         self.index_lookup_s = perf_counter() - started
         self.data_bytes_read = 0

@@ -59,7 +59,11 @@ def transfer(url, name, version):
             if name not in _decode(page, file.size):
                 raise ValueError("Missing trajectory.")
         else:
-            entry = read_directory(page, file.size)[1]["trajectories"][name]
+            def read(offset, length):
+                spans.append((offset, length))
+                return file.fetch(offset, offset + length)
+
+            entry = read_directory(page, file.size, read)[1]["trajectories"][name]
             if version == "4.1":
                 spans.append(entry["index"])
             elif not entry["step"]:

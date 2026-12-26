@@ -7,6 +7,8 @@ import json
 import os
 import struct
 import zlib
+from collections.abc import Mapping
+from itertools import islice
 
 import numpy as np
 
@@ -53,11 +55,15 @@ def unpack(payload, limit=MAX_PAGE):
     return result
 
 
-def pack(record, limit=MAX_PAGE):
+def _json_bytes(record, limit):
     raw = json.dumps(record, separators=(",", ":"), allow_nan=False).encode("ascii")
     if len(raw) > limit:
         raise ValueError("Metadata exceeds the CNDB page limit.")
-    return zlib.compress(raw, 6)
+    return raw
+
+
+def pack(record, limit=MAX_PAGE):
+    return zlib.compress(_json_bytes(record, limit), 6)
 
 
 def check_span(offset, length, size, limit=MAX_PAGE):
@@ -66,8 +72,81 @@ def check_span(offset, length, size, limit=MAX_PAGE):
         raise CNDBFormatError("Invalid CNDB section offset or length.")
 
 
+def _paged_directory(stream, catalog):
+    """Retain names in the first range; move only the descriptors to bounded pages."""
+    index, pages = {}, []
+    entries = iter(catalog["trajectories"].items())
+    stream.seek(0, 2)
+
+    def write_batch(items):
+        batch = dict(items)
+        raw = _json_bytes(batch, MAX_PAGE)
+        page = zlib.compress(raw, 6) if len(raw) <= MAX_CATALOG else None
+        if page is None or len(page) > MAX_CATALOG:
+            if len(items) == 1:
+                raise ValueError("Trajectory descriptor exceeds the CNDB page limit.")
+            middle = len(items) // 2
+            write_batch(items[:middle])
+            write_batch(items[middle:])
+            return
+        index.update(dict.fromkeys(batch, len(pages)))
+        pages.append([stream.tell(), len(page), zlib.crc32(page)])
+        stream.write(page)
+
+    while items := list(islice(entries, 128)):
+        write_batch(items)
+    return dict(catalog, trajectories=index, pages=pages)
+
+
+class _Entries(Mapping):
+    """Resolve one page at a time. Listing trajectory names needs no extra HTTP."""
+
+    def __init__(self, index, pages, size, read):
+        if not isinstance(pages, list) or not 0 < len(pages) <= len(index):
+            raise CNDBFormatError("Invalid CNDB descriptor directory.")
+        self.names = [[] for _ in pages]
+        for key, i in index.items():
+            if type(i) is not int or not 0 <= i < len(pages):
+                raise CNDBFormatError("Invalid CNDB page number.")
+            self.names[i].append(key)
+        end = NATIVE_SIZE
+        for keys, span in zip(self.names, pages):
+            if not 1 <= len(keys) <= 128 or not isinstance(span, list) or len(span) != 3:
+                raise CNDBFormatError("Invalid CNDB descriptor page.")
+            offset, length, crc = span
+            check_span(offset, length, size, MAX_CATALOG)
+            if offset < end or type(crc) is not int or not 0 <= crc < 2**32:
+                raise CNDBFormatError("Invalid CNDB descriptor span.")
+            end = offset + length
+        self.index, self.pages, self.read = index, pages, read
+        self.cached = {}
+
+    def __len__(self):
+        return len(self.index)
+
+    def __iter__(self):
+        return iter(self.index)
+
+    def __getitem__(self, key):
+        i = self.index[key]
+        if key not in self.cached:
+            offset, length, crc = self.pages[i]
+            data = self.read(offset, length)
+            if zlib.crc32(data) != crc:
+                raise CNDBFormatError("CNDB descriptor checksum mismatch.")
+            page = unpack(data, MAX_CATALOG)
+            if list(page) != self.names[i]:
+                raise CNDBFormatError("Unexpected CNDB descriptor names.")
+            self.cached = page
+        return self.cached[key]
+
+
 def write_directory(stream, magic, catalog):
-    payload = pack(catalog, MAX_CATALOG)
+    raw = _json_bytes(catalog, MAX_PAGE if magic == NATIVE else MAX_CATALOG)
+    payload = zlib.compress(raw, 6)
+    if magic == NATIVE and (len(payload) + HEADER.size > NATIVE_SIZE or len(raw) > MAX_CATALOG):
+        catalog = _paged_directory(stream, catalog)
+        payload = pack(catalog, MAX_CATALOG)
     reserved = NATIVE_SIZE if magic == NATIVE else SIZE
     if len(payload) + HEADER.size > reserved:
         raise ValueError("Too many trajectories for the reserved CNDB directory.")
@@ -85,9 +164,13 @@ def write_directory(stream, magic, catalog):
     stream.seek(0)
     if read_directory(stream.read(2 * SIZE), size)[1] != catalog:
         raise CNDBFormatError("CNDB directory failed read-back.")
+    for offset, length, expected in catalog.get("pages", []):
+        stream.seek(offset)
+        if zlib.crc32(stream.read(length)) != expected:
+            raise CNDBFormatError("CNDB descriptor page failed read-back.")
 
 
-def read_directory(page, size):
+def read_directory(page, size, read=None):
     if len(page) < SIZE:
         raise CNDBFormatError("Truncated CNDB header.")
     magic, recorded, count, crc = HEADER.unpack_from(page)
@@ -112,6 +195,11 @@ def read_directory(page, size):
             continue
         if name in ("", ".", "..") or "/" in name or "\0" in name:
             raise CNDBFormatError("Invalid trajectory name.")
+    if "pages" in catalog:
+        if magic != NATIVE:
+            raise CNDBFormatError("Only CNDB 5 supports descriptor pages.")
+        if read is not None:
+            catalog["trajectories"] = _Entries(entries, catalog["pages"], size, read)
     return magic, catalog
 
 

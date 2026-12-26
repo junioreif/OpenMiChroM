@@ -182,6 +182,12 @@ def _cndb(root, platform, threads):
             _require(archive.format_version == version, "Wrong archive version")
             _require(archive.frame_ids == ["0", "7"], "Archive changed frame IDs")
             np.testing.assert_array_equal(archive.xyz(), coordinates)
+    together = CndbTools.combine({(1, 1, "A"): path, (1, 1, "B"): root / "archive-5.0.cndb"},
+                                 root / "combined.cndb")
+    name = "replica1_chr1_copyB"
+    _require(CndbTools.catalog(together)[1]["trajectory"] == name, "Wrong chromosome copy")
+    single = CndbTools.extract(together, root / "single.cndb", trajectory=name)
+    np.testing.assert_array_equal(CndbTools.read_frame(single, 7), coordinates[1])
 
 
 def _converters(root, platform, threads):
