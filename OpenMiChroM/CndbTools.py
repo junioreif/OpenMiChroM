@@ -347,6 +347,9 @@ class cndbTools:
             **kwargs:
                 Pass ``frames`` to select frame IDs at open time, or
                 ``strategy="embedded"`` to require the legacy index reader.
+                For the default paged reader, ``annotations=False`` skips
+                types and genomic intervals and reuses the fast-start
+                directory if present.
         """
         tool = cls()
         tool._stream_backend = _CNDBStreamBackend(
@@ -406,6 +409,7 @@ class cndbTools:
 
         Remote HDF5 files use strict HTTP ranges with or without an index.
         Supply ``frames=[...]`` to open a view of selected remote frame IDs.
+        For coordinates alone, use ``annotations=False`` on remote files.
         Set ``allow_download=True`` with ``max_download_size_mb`` to explicitly
         download a small remote file and open it locally.
         """
@@ -643,33 +647,27 @@ class cndbTools:
 
         Accepts a local CNDB file or HTTP(S) URL. The optional bead interval
         is zero-based and excludes stop. For repeated access prefer load()
-        and xyz() so that the connection and directory can be reused.
+        and xyz() so that the connection and directory can be reused. Set
+        annotations=False when opening a URL for coordinates only.
         Pass return_stats=True for (coordinates, stats). The statistics count
         HTTP requests and response payload bytes, both zero for a local file.
         """
-        from contextlib import ExitStack
-        from ._cndb_stream.fast_start import MAGIC, locate
-        from ._cndb_stream.http_file import RangeFile
-        from ._cndb_stream.paged import PagedCNDB, contiguous_read
+        from ._cndb_stream.paged import PagedCNDB
         from ._cndb_stream.layout import frame_name
         if not frame_name(str(frame)):
             raise ValueError("Expected a numeric frame ID or t_ label.")
         remote = _source_kind(source) == "remote"
-        with ExitStack() as stack:
-            source = (stack.enter_context(RangeFile(source, timeout)) if remote
-                      else Path(source).expanduser())
-            if remote and source.pages[0].startswith(MAGIC):
-                offset, n, dtype = locate(source, trajectory, frame)
-                xyz = contiguous_read(source, offset, n, dtype, start, stop)
-            else:
-                reader = PagedCNDB(source, remote=remote, trajectory=trajectory,
-                                   timeout=timeout, frames=[frame], annotations=False)
-                stack.callback(reader.close)
-                xyz = reader.get_coordinates(reader.frame_ids[0], start, stop)
+        if not remote:
+            source = Path(source).expanduser()
+        reader = PagedCNDB(source, remote=remote, trajectory=trajectory,
+                           timeout=timeout, frames=[frame], annotations=False)
+        try:
+            xyz = reader.get_coordinates(reader.frame_ids[0], start, stop)
             if return_stats:
-                return xyz, {"http_requests": source.requests if remote else 0,
-                             "bytes_read": source.bytes_read if remote else 0}
+                return xyz, {"http_requests": reader.http_requests, "bytes_read": reader.bytes_read}
             return xyz
+        finally:
+            reader.close()
 
     @staticmethod
     def build_remote_index(source, output, *, trajectory, timeout=30):

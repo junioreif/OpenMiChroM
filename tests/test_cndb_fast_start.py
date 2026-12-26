@@ -49,6 +49,24 @@ def test_fast_start_has_two_http_requests(tmp_path, name, dtype, monkeypatch):
             assert info == {"http_requests": 2, "bytes_read": 32768 + actual.nbytes}
         with pytest.raises(FrameNotFoundError):
             CndbTools.read_frame(url, 70, trajectory=name)
+        with CndbTools.open(url, trajectory=name, annotations=False) as reader:
+            assert reader.format_version == "4.0" and reader.frame_ids == ["40", "90", "140"]
+            assert reader.Nbeads == 4980 and reader.Nframes == 3
+            assert reader.current_trajectory == name
+            assert reader.trajectories == ([name] if name else [])
+            assert reader.types == [] and reader.genomic_positions is None
+            assert reader.stream_stats()["http_requests"] == 1
+            assert reader.stream_stats()["bytes_read"] == 32768
+            selection = reader.xyz(frames=[140, 40, 90], beadSelection=range(77, 177))
+            np.testing.assert_array_equal(selection, data[[2, 0, 1], 77:177])
+            stats = reader.stream_stats()
+            assert stats["http_requests"] == 4
+            assert stats["bytes_read"] == 32768 + selection.nbytes
+            assert stats["index_bytes_read"] == 32768 and stats["metadata_bytes_read"] == 0
+            with pytest.raises(FrameNotFoundError):
+                reader.xyz(frames=[41])
+        with pytest.raises(ValueError, match="closed"):
+            reader.xyz(frames=[40])
         with path.open("r+b") as f:
             f.seek(27)
             old = f.read(1)
@@ -56,6 +74,8 @@ def test_fast_start_has_two_http_requests(tmp_path, name, dtype, monkeypatch):
             f.write(bytes([old[0] ^ 1]))
         with pytest.raises(CNDBFormatError, match="checksum"):
             CndbTools.read_frame(url, 90, trajectory=name)
+        with pytest.raises(CNDBFormatError, match="checksum"):
+            CndbTools.open(url, trajectory=name, annotations=False)
 
 
 def test_fast_start_repack_preserves_ids_and_endianness(tmp_path):
@@ -76,6 +96,14 @@ def test_fast_start_repack_preserves_ids_and_endianness(tmp_path):
             assert read.dtype == np.dtype(">f4")
         with pytest.raises(ValueError, match="trajectory"):
             CndbTools.read_frame(url + "/" + output.name, 4)
+        with CndbTools().load(url + "/" + output.name, trajectory="chr1", annotations=False,
+                              frames=[8, 0, "t_8"]) as reader:
+            assert reader.frame_ids == ["t_0", "t_8"]
+            assert reader.trajectories == ["chr1", "chr2"]
+            np.testing.assert_array_equal(reader.xyz(frames=["t_8", 0])[:, 0, 0], [9, 1])
+            with pytest.raises(FrameNotFoundError):
+                reader.xyz(frames=[4])
+            assert reader.stream_stats()["http_requests"] == 3
 
 
 def test_fast_start_cannot_renumber_or_publish_irregular_frames(tmp_path):

@@ -12,9 +12,11 @@ import h5py
 import numpy as np
 
 from .exceptions import CNDBFormatError
+from .fast_start import MAGIC, FastTrajectory
 from .http_file import RangeFile
 from .layout import Layout, child, format_info, frame_name, labels, packed, remote_catalog, trajectory_names
 from .utils import sort_frame_ids, sort_trajectory_names
+from .version import validate_format_metadata
 
 
 def object_map(h5, stream):
@@ -114,10 +116,26 @@ class PagedCNDB:
         self.stack = ExitStack()
         self.data_bytes_read = self.index_bytes_read = 0
         self.file = None
+        self._fast = None
         try:
+            if frames is not None:
+                frames = [frames] if isinstance(frames, (str, int, np.integer)) else list(frames)
             if remote:
+                started = perf_counter()
                 self.file = (source if isinstance(source, RangeFile) else
                              self.stack.enter_context(RangeFile(source, timeout)))
+                if not annotations and not directory_url and self.file.pages[0].startswith(MAGIC):
+                    series = self._fast = FastTrajectory(self.file, trajectory)
+                    self.trajectories, self.current_trajectory = series.names, series.name
+                    self.frame_ids = series.frame_ids(frames)
+                    self.n_frames, self.n_beads = len(self.frame_ids), series.n
+                    self.types = self.genomic_positions = None
+                    self.indexed = False  # No legacy object index or 2.1 table.
+                    self.format_metadata = validate_format_metadata(
+                        {"cndb_format": "cndb", "cndb_format_version": "4.0"}, source="CNDB")
+                    self.index_bytes_read = self.bytes_read
+                    self.index_lookup_s = perf_counter() - started
+                    return
             h5 = self.stack.enter_context(h5py.File(self.file or source, "r"))
             self.format_metadata = format_info(h5)
             cube = packed(self.format_metadata)
@@ -155,8 +173,6 @@ class PagedCNDB:
             if not isinstance(group, h5py.Group):
                 raise CNDBFormatError("Expected a trajectory group.")
             self.indexed = "_index" in h5 or "_cndb_offsets" in group
-            if frames is not None:
-                frames = [frames] if isinstance(frames, (str, int, np.integer)) else list(frames)
             directory = None
 
             def directory_ready():
@@ -218,6 +234,10 @@ class PagedCNDB:
         if self.closed:
             raise ValueError("Cannot read a closed CNDB.")
         key = str(frame)
+        if self._fast is not None:
+            result = contiguous_read(self.file, *self._fast.location(key), start, stop)
+            self.data_bytes_read += result.nbytes
+            return result
         ds = self.layout.cube
         if ds is None:
             ds = self.layout.dataset(key)

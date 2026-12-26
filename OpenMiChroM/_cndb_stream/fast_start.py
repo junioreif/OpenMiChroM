@@ -80,30 +80,51 @@ def _decode(page, size):
     return entries
 
 
-def locate(stream, trajectory, frame):
-    """Resolve one known frame ID using only the initial HTTP response."""
-    entries = _decode(stream.pages[0], stream.size)
-    if trajectory is None and len(entries) == 1:
-        trajectory = next(iter(entries))
-    if trajectory not in entries:
-        raise ValueError("Specify a trajectory present in this CNDB file.")
-    row = entries[trajectory]
-    if not isinstance(row, list) or len(row) != 7:
-        raise CNDBFormatError("Invalid fast-start trajectory.")
-    first, step, count, prefix, n, dtype, offset = row
-    if (not all(type(v) is int for v in (first, step, count, n, offset))
-            or first < 0 or step <= 0 or not 0 < count <= 10_000_000
-            or first + (count - 1) * step >= 2**63 or n <= 0 or offset < SIZE
-            or prefix not in ("", "t_") or dtype not in ("<f4", ">f4", "<f8", ">f8")):
-        raise CNDBFormatError("Invalid fast-start trajectory fields.")
-    dtype = np.dtype(dtype)
-    stride = n * 3 * dtype.itemsize
-    if offset + count * stride > stream.size:
-        raise CNDBFormatError("Coordinate volume exceeds file size.")
-    label = str(frame).removeprefix(prefix)
-    if not label.isascii() or not label.isdigit() or len(label) > 19 or label != str(int(label)):
-        raise FrameNotFoundError("Invalid frame ID.")
-    index, remainder = divmod(int(label) - first, step)
-    if remainder or not 0 <= index < count:
-        raise FrameNotFoundError("Frame not present in this trajectory.")
-    return offset + index * stride, n, dtype
+class FastTrajectory:
+    """Resolve IDs and byte addresses from one verified HTTP directory page."""
+
+    def __init__(self, stream, trajectory):
+        entries = _decode(stream.pages[0], stream.size)
+        self.names = [] if set(entries) == {"/"} else list(entries)
+        if any(name in ("", ".", "..") or "/" in name or "\x00" in name for name in self.names):
+            raise CNDBFormatError("Invalid trajectory name in the fast-start directory.")
+        if trajectory is None and len(entries) == 1:
+            trajectory = next(iter(entries))
+        if trajectory not in entries:
+            raise ValueError("Specify a trajectory present in this CNDB file.")
+        self.name = trajectory if self.names else None
+        row = entries[trajectory]
+        if not isinstance(row, list) or len(row) != 7:
+            raise CNDBFormatError("Invalid fast-start trajectory.")
+        first, step, count, prefix, n, dtype, offset = row
+        if (not all(type(v) is int for v in (first, step, count, n, offset))
+                or first < 0 or step <= 0 or not 0 < count <= 10_000_000
+                or first + (count - 1) * step >= 2**63 or n <= 0 or offset < SIZE
+                or prefix not in ("", "t_") or dtype not in ("<f4", ">f4", "<f8", ">f8")):
+            raise CNDBFormatError("Invalid fast-start trajectory fields.")
+        self.first, self.step, self.count, self.prefix = first, step, count, prefix
+        self.n, self.dtype, self.offset = n, np.dtype(dtype), offset
+        self.stride = n * 3 * self.dtype.itemsize
+        if offset + count * self.stride > stream.size:
+            raise CNDBFormatError("Coordinate volume exceeds file size.")
+
+    def row(self, frame):
+        label = str(frame).removeprefix(self.prefix)
+        if not label.isascii() or not label.isdigit() or len(label) > 19 or label != str(int(label)):
+            raise FrameNotFoundError("Invalid frame ID.")
+        index, remainder = divmod(int(label) - self.first, self.step)
+        if remainder or not 0 <= index < self.count:
+            raise FrameNotFoundError("Frame not present in this trajectory.")
+        return index
+
+    def frame_ids(self, frames):
+        if frames is None:
+            rows = range(self.count)
+        else:
+            rows = sorted({self.row(frame) for frame in frames})
+            if not rows:
+                raise CNDBFormatError("No frames in selection.")
+        return [self.prefix + str(self.first + self.step * row) for row in rows]
+
+    def location(self, frame):
+        return self.offset + self.row(frame) * self.stride, self.n, self.dtype

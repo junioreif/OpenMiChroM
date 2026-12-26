@@ -137,8 +137,23 @@ at the start of the file. It stores a compact binary directory, **not** a
 second copy of the coordinates. A remote ``read_frame()`` reads the directory
 in its first 32 KiB request and then fetches the requested coordinates.
 These are two requests for a contiguous selection up to 64 MiB, excluding
-redirects. For multiple frames and annotations, ``load()`` and ``open()``
-still use the original HDF5 datasets.
+redirects.
+
+If you only want positions, keep the directory in memory while you
+read more frames from the same URL:
+
+.. code-block:: python
+
+   with CndbTools.open(url, trajectory="replica1_chr1", annotations=False) as reader:
+       first = reader.xyz(frames=[7312])
+       region = reader.xyz(frames=[1, 9999], beadSelection=range(100))
+       print(reader.stream_stats()["bytes_read"])
+
+On a remote fast-start file the first request gets the directory; each
+subsequent frame or contiguous region needs just its own coordinates.
+The other layouts still use their normal HDF5 directories. In this
+coordinates-only mode, ``types`` is empty and ``genomic_positions`` is
+``None``. Leave out ``annotations=False`` for analyses that use them.
 
 This option is experimental. The directory contains absolute offsets.
 Treat the file as immutable: if another tool edits, resizes or repacks it,
