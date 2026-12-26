@@ -9,8 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
-import h5py
-
+from OpenMiChroM._cndb_stream.archive import HYBRID, NATIVE, SIZE, Series, read_directory
 from OpenMiChroM._cndb_stream.filters import hdf5_filter_pipeline_supported
 from OpenMiChroM._cndb_stream.utils import sort_trajectory_names
 
@@ -57,6 +56,10 @@ def _detect_local(path: Path, *, sample_size: int) -> StructuralFileInfo:
 
     sample = _read_local_sample(path, sample_size)
     info.file_type = _file_type_from_extension(str(path))
+    if sample.startswith((NATIVE, HYBRID)):
+        with path.open("rb") as handle:
+            _inspect_archive(info, handle, handle.read(2 * SIZE))
+        return info
     _classify_sample(info, sample)
 
     if info.detected_hdf5:
@@ -87,12 +90,24 @@ def _detect_remote(
 
     _remote_head(url, info, timeout=timeout, context=context)
     sample = _remote_range_probe(url, info, timeout=timeout, sample_size=sample_size, context=context)
+    if sample.startswith((NATIVE, HYBRID)):
+        from OpenMiChroM._cndb_stream.http_file import RangeFile
+        info.file_type = "cndb"
+        if info.range_supported:
+            try:
+                with RangeFile(url, timeout, request_limit=8) as stream:
+                    info.file_size = stream.size
+                    _inspect_archive(info, stream, stream.pages[0])
+            except Exception as exc:
+                info.notes.append(f"CNDB inspection failed: {exc}")
+        return info
     _classify_sample(info, sample)
 
     if info.detected_hdf5:
         if info.file_type == "unknown":
             info.file_type = "hdf5"
         if info.range_supported is True:
+            import h5py
             from OpenMiChroM._cndb_stream.http_file import RangeFile
             from OpenMiChroM._cndb_stream.layout import child
             from OpenMiChroM._cndb_stream.index import _file_format_metadata
@@ -189,7 +204,30 @@ def _remote_range_probe(
     return b""
 
 
+def _inspect_archive(info, handle, page):
+    from time import perf_counter
+    from OpenMiChroM._cndb_stream.access import ArchiveReader
+
+    magic, catalog = read_directory(page, info.file_size)
+    name, entry = next(iter(catalog["trajectories"].items()))
+    reader = ArchiveReader(handle, info.is_remote, name, [Series(entry).first], False, perf_counter())
+    info.detected_hdf5 = magic == HYBRID
+    info.file_type = "cndb"
+    info.layout = "cndb-hybrid-v4.1" if magic == HYBRID else "cndb-binary-v5"
+    info.format_version = reader.format_metadata["cndb_format_version"]
+    info.trajectories = reader.trajectories
+    info.bead_count, info.frame_count = reader.n_beads, reader.series.count
+    info.dtype = reader.series.dtype.name
+    info.compression = "gzip" if magic == HYBRID else "delta-zlib"
+    info.has_embedded_index = True
+    info.direct_streaming_supported = True
+    if magic == HYBRID:
+        info.coordinate_paths = [("/" + name if name != "/" else "") + "/coordinates"]
+        info.chunks = [1, reader.n_beads, 3]
+
+
 def _inspect_local_hdf5(path: Path, info: StructuralFileInfo) -> None:
+    import h5py
     info.detected_hdf5 = True
     if info.file_type in {"unknown", "hdf5"}:
         info.file_type = "cndb" if path.suffix.lower() == ".cndb" else "hdf5"
@@ -366,6 +404,7 @@ def _record_dataset_info(dataset: h5py.Dataset, info: StructuralFileInfo) -> Non
 
 
 def _is_openmichrom_cndb_v2_h5py(h5: h5py.File) -> bool:
+    import h5py
     if "Header" not in h5 or not isinstance(h5["Header"], h5py.Group):
         return False
     attrs = h5["Header"].attrs
@@ -410,6 +449,7 @@ def _read_local_sample(path: Path, sample_size: int) -> bytes:
 
 
 def _simple_frame_names(h5: h5py.File) -> list[str]:
+    import h5py
     return _sorted_frame_names(
         [
             name
@@ -423,6 +463,7 @@ def _simple_frame_names(h5: h5py.File) -> list[str]:
 
 
 def _nested_trajectory_names(h5: h5py.File) -> list[str]:
+    import h5py
     names = []
     for name, obj in h5.items():
         if not isinstance(obj, h5py.Group) or "spatial_position" not in obj:
@@ -433,6 +474,7 @@ def _nested_trajectory_names(h5: h5py.File) -> list[str]:
 
 
 def _frame_names(group: h5py.Group) -> list[str]:
+    import h5py
     return _sorted_frame_names(
         [
             name

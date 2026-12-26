@@ -1,11 +1,10 @@
-"""Single-trajectory CNDB 4.0 writer with contiguous, fixed-size datasets."""
+"""Atomic single-trajectory writers with a shared frame validation contract."""
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import h5py
 import numpy as np
 
 
@@ -23,9 +22,12 @@ def _coordinate_dtype(dtype):
 
 
 class _Frames:
-    def __init__(self, group, count, beads, dtype):
+    def __init__(self, group, count, beads, dtype, *, tiles=None, hybrid=False):
         self._group = group
-        self._ids = group.create_dataset("frame_ids", (count,), dtype="<i8")
+        self._tiles = tiles
+        self._hybrid = hybrid
+        self._ids = (np.empty(count, dtype="<i8") if tiles is not None else
+                     group.create_dataset("frame_ids", (count,), dtype="<i8"))
         self._shape = (count, beads, 3)
         self._dtype = None if dtype is None else _coordinate_dtype(dtype)
         self._coords = None
@@ -34,7 +36,8 @@ class _Frames:
 
     def write(self, frame_id, xyz):
         """Append one frame without casting coordinates or renumbering its ID."""
-        if not self._group.id.valid:
+        closed = self._tiles.buffer.closed if self._tiles is not None else not self._group.id.valid
+        if closed:
             raise ValueError("Writer is closed.")
         if self._row >= self._shape[0]:
             raise ValueError("More frames than n_frames.")
@@ -50,20 +53,31 @@ class _Frames:
             raise TypeError(f"Expected {self._dtype} coordinates, got {data.dtype}.")
         # Allocate the small ID table before the contiguous coordinate volume.
         self._ids[self._row] = key
-        if self._coords is None:
-            self._coords = self._group.create_dataset("coordinates", self._shape, dtype=self._dtype)
-        self._coords[self._row] = data
+        if self._tiles is not None:
+            self._tiles.append(data)
+        else:
+            if self._coords is None:
+                options = (dict(chunks=(1, *data.shape), compression="gzip", shuffle=True)
+                           if self._hybrid else {})
+                self._coords = self._group.create_dataset("coordinates", self._shape,
+                                                          dtype=self._dtype, **options)
+            self._coords[self._row] = data
         self._previous = key
         self._row += 1
 
 
 @contextmanager
-def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None, fast_start=False):
+def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None,
+           fast_start=False, version="4.0"):
     """Write exactly n_frames via write(id, xyz), publishing on successful exit only.
 
     Use one float32 or float64 array of shape (len(types), 3) per frame.
     The first frame determines the dtype unless an exact dtype is specified.
     """
+    if version not in ("4.0", "4.1", "5.0"):
+        raise ValueError("Choose version='4.0', '4.1' or '5.0'.")
+    if fast_start and version != "4.0":
+        raise ValueError("fast_start is only for CNDB 4.0.")
     output = Path(output)
     if os.path.lexists(output):
         raise FileExistsError(output)
@@ -81,29 +95,57 @@ def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, 
         positions = np.asarray(genomic_positions)
         if positions.shape != (len(labels), 2) or positions.dtype.kind not in "iu":
             raise ValueError("Expected integer genomic positions of shape (beads, 2).")
+    if trajectory is not None:
+        if (not isinstance(trajectory, str) or "/" in trajectory or "\x00" in trajectory
+                or trajectory in {"", ".", "..", "Header", "_index", "_cndb_offsets", "_cndb_chunks",
+                                  "coordinates", "frame_ids", "spatial_position"}):
+            raise ValueError("Expected a single, non-reserved trajectory name.")
+        catalog = json.dumps([trajectory]).encode("ascii")
+        if len(catalog) > 32768:
+            raise ValueError("Trajectory name is too long.")
     with TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory:
         staged = Path(directory) / "trajectory.cndb"
+        if version == "5.0":
+            from .binary import TileWriter
+            from .archive import NATIVE, NATIVE_SIZE, write_directory
+            from .metadata import group as new_group, write_tree
+            tiles = TileWriter(len(labels))
+            with tiles.buffer, staged.open("x+b") as stream:
+                stream.write(bytes(NATIVE_SIZE))
+                frames = _Frames(None, count, len(labels), dtype, tiles=tiles)
+                yield frames
+                if frames._row != count:
+                    raise ValueError(f"Expected {count} frames, received {frames._row}.")
+                entry = tiles.finish(stream, frames._ids, "", len(labels), frames._dtype)
+                tree = new_group()
+                tree["children"]["types"] = {"attrs": {}, "data": labels}
+                if genomic_positions is not None:
+                    tree["children"]["genomic_position"] = {"attrs": {}, "data": positions}
+                write_tree(entry, stream, tree)
+                index = {"trajectories": {trajectory or "/": entry}}
+                write_tree(index, stream, new_group())
+                write_directory(stream, NATIVE, index)
+            os.link(staged, output)
+            return
+        import h5py
         from . import fast_start as fast
-        with h5py.File(staged, "x", userblock_size=fast.SIZE if fast_start else None) as root:
-            root.attrs.update(format="cndb", format_version="4.0")
+        hybrid = version == "4.1"
+        with h5py.File(staged, "x", userblock_size=fast.SIZE if fast_start or hybrid else None) as root:
+            root.attrs.update(format="cndb", format_version=version)
             group = root
             if trajectory is not None:
-                if (not isinstance(trajectory, str) or "/" in trajectory or "\x00" in trajectory
-                        or trajectory in {"", ".", "..", "Header", "_index", "_cndb_offsets",
-                                          "coordinates", "frame_ids", "spatial_position"}):
-                    raise ValueError("Expected a single, non-reserved trajectory name.")
-                catalog = json.dumps([trajectory]).encode("ascii")
-                if len(catalog) > 32768:
-                    raise ValueError("Trajectory name is too long.")
                 root.attrs["_cndb_trajectories"] = np.bytes_(catalog)
                 group = root.create_group(trajectory)
             group["types"] = labels
             if genomic_positions is not None:
                 group["genomic_position"] = positions
-            frames = _Frames(group, count, len(labels), dtype)
+            frames = _Frames(group, count, len(labels), dtype, hybrid=hybrid)
             yield frames
             if frames._row != count:
                 raise ValueError(f"Expected {count} frames, received {frames._row}.")
         if fast_start:
             fast.seal(staged)
+        if hybrid:
+            from .hybrid import seal
+            seal(staged)
         os.link(staged, output)

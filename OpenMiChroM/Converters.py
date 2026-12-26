@@ -557,6 +557,25 @@ def _parse_cndb(
     chromosome: str,
     sigma: float,
 ) -> TrajectoryData:
+    from OpenMiChroM._cndb_stream.access import archive_path
+    from OpenMiChroM._cndb_stream.archive import NATIVE
+    if archive_path(path, (NATIVE,)):
+        from OpenMiChroM._structural_io.converters import _read_binary
+        data, attrs = _read_binary(path, dtype=np.float64)
+        chains = data.chain_ids or [str(chromosome)] * data.n_beads
+        intervals = data.genomic_positions
+        if intervals is None:
+            intervals = _generated_intervals(data.n_beads, genomic_start=genomic_start, resolution=resolution)
+        return TrajectoryData(
+            coordinates=list(data.frames.values()),
+            frame_ids=[int(k.removeprefix("t_")) for k in data.frames],
+            types=data.types, chain_ids=chains,
+            chain_indices=data.chain_indices or _chain_local_indices(chains),
+            genomic_intervals=intervals,
+            sigma=data.sigma if data.sigma is not None else np.full(data.n_beads, float(sigma)),
+            loops=data.loops if data.loops is not None else np.empty((0, 2), dtype=np.int64),
+            metadata={k: _decode_text(v) for k, v in attrs.items()},
+        )
     try:
         handle = h5py.File(path, "r")
     except OSError as exc:

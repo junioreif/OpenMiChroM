@@ -89,6 +89,8 @@ change. Use new file names for the outputs:
    CndbTools.repack("run.cndb", "run-2.1.cndb", version="2.1")
    CndbTools.repack("run.cndb", "run-3.cndb", version="3.0")
    CndbTools.repack("run.cndb", "run-4.cndb", version="4.0")
+   CndbTools.repack("run.cndb", "run-41.cndb", version="4.1")
+   CndbTools.repack("run.cndb", "run-5.cndb", version="5.0")
 
 * **2.1** keeps the individual frame datasets and adds a compressed
   ``_cndb_offsets`` table per trajectory (or at the root). Its two uint64
@@ -105,12 +107,28 @@ change. Use new file names for the outputs:
   metadata and the selected trajectory's ID table. This layout trades
   compression and resizing for direct byte access. It requires no separate
   index, storage provider SDK or Zarr installation.
+* **4.1** combines a fast-start directory with the compressed arrays of
+  3.0. Use it if other software needs to open the file with HDF5. Each
+  trajectory has a small map of its compressed chunks. Streaming one frame
+  reads the directory, that trajectory's map and one complete frame.
+* **5.0** is a separate binary format, not HDF5. It stores independently
+  compressed blocks of at most 1,600 beads. The directory gives the size
+  of each block's slot, so the reader can jump directly to a frame. A
+  contiguous selection only reads the slots it intersects.
 
-All three layouts preserve ``t_`` labels via the optional ``prefix`` attribute
-on the ID table. Readers that expect separate datasets for each frame need
-an update for 3.0 and 4.0.
+All versions preserve numeric IDs and ``t_`` labels. Readers that expect
+separate datasets for each frame need an update for 3.0 and later.
+Opening 4.1 with an HDF5 library does not by itself give an older CNDB
+application support for the new layout. To recover an ordinary packed
+HDF5 file from a 5.0 archive, use:
 
-To write a new 4.0 trajectory one frame at a time, specify the final count.
+.. code-block:: python
+
+   CndbTools.repack("run-5.cndb", "restored.cndb", version="4.0")
+
+To write a new trajectory one frame at a time, specify the final count.
+The default is 4.0. Pass ``version="4.1"`` or ``version="5.0"`` to
+``CndbTools.writer`` to use either experimental archive.
 IDs must increase but need not be consecutive. Each frame must have the same
 shape and float32 or float64 dtype. The file appears only on successful close:
 
@@ -151,8 +169,7 @@ read more frames from the same URL:
 
 On a remote fast-start file the first request gets the directory; each
 subsequent frame or contiguous region needs just its own coordinates.
-The other layouts still use their normal HDF5 directories. In this
-coordinates-only mode, ``types`` is empty and ``genomic_positions`` is
+In coordinates-only mode, ``types`` is empty and ``genomic_positions`` is
 ``None``. Leave out ``annotations=False`` for analyses that use them.
 
 This option is experimental. The directory contains absolute offsets.
@@ -163,7 +180,60 @@ the HDF5 file, not all coordinates or annotations. Programs that expect an
 HDF5 signature at byte zero may not recognize the prefix. For irregular IDs,
 large directories, or older readers, omit ``fast_start``.
 
-Nested copies can include a small JSON list of trajectory names in the root
+Reading and writing 4.1 and 5.0
+--------------------------------
+
+Keep the same ``open()``, ``load()``, ``xyz()`` and ``read_frame()`` calls.
+The reader identifies the format from the file, not the URL or suffix.
+For typical frames on a range-capable server without redirects:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Coordinates only
+     - First frame from a URL
+     - Further frame in the open trajectory
+   * - 4.0 fast start
+     - 2 requests
+     - 1 request
+   * - 4.1
+     - 3 requests
+     - 1 request
+   * - 5.0
+     - 2 requests with regular IDs, 3 with irregular IDs
+     - 1 request
+
+These counts assume a full frame or one contiguous bead range fitting a
+64 MiB response. Opening with annotations, redirects, or requesting
+multiple disjoint regions can require more requests. 4.0 fast start can
+read exactly the selected coordinate bytes; 4.1 decompresses the entire
+frame even for a small region. In 5.0, no previous frame is needed to
+decode a block. Differences are computed on integer bit patterns, without
+rounding the original floats. A block is stored raw if compression would
+increase its size.
+
+Both formats are for **immutable** files. Write a new copy after edits.
+4.1 uses a 16 KiB HDF5 user block and 5.0 reserves 32 KiB at the front.
+Oversized directories and frames larger than 64 MiB are rejected.
+For 5.0, plan temporary storage for one compressed trajectory at a time:
+after 64 MiB the writer uses a temporary file to determine slot sizes.
+The native reader and writer do not import h5py. The OpenMiChroM package
+still depends on h5py for HDF5 inputs, outputs and conversions.
+
+To run a small round-trip and HTTP check without downloading example files:
+
+.. code-block:: console
+
+   $ python -m OpenMiChroM.test --only cndb --only stream
+
+For developers implementing a reader, see :doc:`cndb_archive_layout`.
+
+.. toctree::
+   :hidden:
+
+   cndb_archive_layout
+
+Nested HDF5 copies can include a small JSON list of trajectory names in the root
 attribute ``_cndb_trajectories``. It lets remote readers list chromosomes and
 replicas without opening every group. Files without this hint remain readable.
 
@@ -246,6 +316,35 @@ The client uses no local data or index files. Server caches are not flushed.
 Stop the server after testing. To measure just the published original from
 ENCODE, use ``--original-only``; this is a different network path.
 
+Measuring fast-start and native archives
+-----------------------------------------
+
+The following is a separate test of **four complete files**. On the
+storage host, prepare a 3.0 file and a 4.0 file with ``fast_start=True``,
+and repack to 4.1 and 5.0 as above. Serve the four files under the names
+``ENCFF161DID-3.0.cndb``, ``ENCFF161DID-4.0S.cndb``,
+``ENCFF161DID-4.1.cndb`` and ``ENCFF161DID-5.0.cndb``.
+Use the same private base URL variable as above, or supply a JSON mapping
+with keys ``3.0``, ``4.0S``, ``4.1`` and ``5.0`` for independent links.
+Run the client from a different machine:
+
+.. code-block:: console
+
+   $ python -m scripts.benchmark_cndb_archives ENCFF161DID --seed 451
+
+Replace the accession everywhere to test ``ENCFF837YND``. The client
+compares complete frames and a 100-bead region byte for byte across all
+four versions. By default it reads coordinates only. Add ``--annotations``
+to measure opening with types and genomic intervals. Each JSON line after
+the run settings contains the same trial in all four formats. Times are
+in seconds. ``open_s`` includes the actual network requests and decoding
+needed to open the selected trajectory. ``single_s`` measures a separate
+one-frame call without annotations. ``warm_s`` measures further random
+frames in the open trajectory. The separate ``index_transfer_s`` measurement
+refetches the stored ID table (3.0), compact directory (4.0S or 5.0), or
+directory and chunk map (4.1) over a connected stream. It excludes
+padding and other HDF5 metadata and is **not** added to ``open_s``.
+
 Format metadata
 ===============
 
@@ -267,7 +366,10 @@ The reader checks the file-format version before loading coordinates:
   The reporter can embed an index for HTTP range reads; close it to finalize
   the index before sharing the file. See :doc:`/Tutorials/write_indexed_cndb`.
 * 3.x files require packed coordinates and explicit frame IDs.
-* 4.x files require contiguous uncompressed coordinates and signed int64 IDs.
+* 4.0 requires contiguous uncompressed coordinates and signed int64 IDs.
+* 4.1 stores shuffled gzip chunks and an embedded byte-range directory.
+* 5.0 requires the native binary signature. Changing the version attribute
+  of an HDF5 file does not convert it to 5.0.
 * Malformed versions, unknown format markers, and future major versions fail
   before coordinate data is returned.
 

@@ -92,7 +92,7 @@ class Layout:
         self.direct = False
         if is_packed:
             version = _file_format_metadata(group.file)["cndb_format_version"]
-            self.direct = str(version).split(".")[0] == "4"
+            self.direct = str(version).split(".")[0] == "4" and version != "4.1"
             if "coordinates" not in group or "frame_ids" not in group:
                 raise UnsupportedCNDBVersionError("CNDB 3 and 4 require coordinates and frame_ids.")
             ids = child(group, "frame_ids")
@@ -110,6 +110,11 @@ class Layout:
                 raise CNDBFormatError("Expected coordinates[frames, beads, 3].")
             self.n = self.cube.shape[1]
             self.dtype = self.cube.dtype
+            if version == "4.1" and (
+                    self.dtype.kind != "f" or self.dtype.itemsize not in (4, 8)
+                    or self.cube.chunks != (1, self.n, 3) or self.cube.compression != "gzip"
+                    or not self.cube.shuffle or self.cube.fletcher32 or self.cube.scaleoffset is not None):
+                raise CNDBFormatError("CNDB 4.1 requires one shuffled gzip chunk per frame.")
             if self.direct and (self.dtype.kind != "f" or self.dtype.itemsize not in (4, 8)
                                 or self.cube.chunks or self.cube.id.get_offset() is None
                                 or self.cube.id.get_storage_size() != len(self.ids)*self.n*3*self.dtype.itemsize):

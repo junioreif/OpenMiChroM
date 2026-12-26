@@ -148,7 +148,14 @@ def convert_structure_file(
     # on disk; the small text parsers require a conservative full-input guard.
     _check_memory_bytes(0, max_memory_mb=max_memory_mb, allow_large=allow_large)
     selection = dict(frames=frames, start=start, stop=stop, max_frames=max_frames)
-    if resolved_input in {"cndb", "hdf5", "sw"} and h5py.is_hdf5(input_path):
+    from OpenMiChroM._cndb_stream.access import archive_path
+    from OpenMiChroM._cndb_stream.archive import NATIVE
+    if resolved_input == "cndb" and archive_path(input_path, (NATIVE,)):
+        trajectory_data, _ = _read_binary(
+            input_path, trajectory=trajectory, **selection,
+            max_memory_mb=max_memory_mb, allow_large=allow_large,
+        )
+    elif resolved_input in {"cndb", "hdf5", "sw"} and h5py.is_hdf5(input_path):
         trajectory_data = _read_hdf5(
             input_path, trajectory=trajectory, **selection,
             max_memory_mb=max_memory_mb, allow_large=allow_large,
@@ -365,6 +372,74 @@ def _read_text_spacewalk(path: Path) -> StructureTrajectory:
         chain_ids=first_chains,
         chain_indices=_chain_local_indices(first_chains),
     )
+
+
+def _read_binary(path, *, trajectory=None, frames=None, start=None, stop=None, max_frames=None,
+                 max_memory_mb=512, allow_large=False, dtype=np.float32):
+    """Apply selections before reading native tiles; keep optional NDB fields."""
+    from contextlib import closing
+    from OpenMiChroM._cndb_stream.access import open_paged
+    from OpenMiChroM._cndb_stream.archive import MAX_PAGE
+    from OpenMiChroM._cndb_stream.metadata import read_tree
+
+    with closing(open_paged(path, remote=False, trajectory=trajectory, annotations=False)) as view:
+        keys = _normalize_frame_selection(view.frame_ids, frames)
+        if max_frames is not None:
+            if int(max_frames) < 0:
+                raise ValueError("max_frames must be non-negative.")
+            keys = keys[:int(max_frames)]
+        begin, end = _normalize_bead_window(view.n_beads, start, stop)
+        if not keys or begin == end:
+            raise ValueError("A converted structure must include at least one frame and one bead.")
+        size = len(keys) * (end - begin) * 3 * np.dtype(dtype).itemsize
+        budget = dict(max_memory_mb=max_memory_mb, allow_large=allow_large)
+        _check_memory_bytes(size, **budget)
+        limit = (MAX_PAGE if allow_large or max_memory_mb is None else
+                 int(float(max_memory_mb) * 1024**2) - size)
+        _check_memory_bytes(size + view.entry["metadata"][1], **budget)
+        children = read_tree(view.entry, view.read, limit)["children"]
+        arrays = {k: v["data"] for k, v in children.items() if "data" in v}
+        _check_memory_bytes(size + sum(a.nbytes for a in arrays.values()), **budget)
+
+        def beads(key, columns=None):
+            if key not in arrays:
+                return None
+            shape = (view.n_beads,) if columns is None else (view.n_beads, columns)
+            if arrays[key].shape != shape:
+                raise ValueError(f"Invalid binary CNDB annotation {key!r}.")
+            return arrays[key][begin:end]
+
+        labels = beads("types")
+        genomic = beads("_ndb_genomic_intervals", 2)
+        if genomic is None:
+            genomic = beads("genomic_position", 2)
+        chains = beads("_ndb_chain_ids")
+        indices = beads("_ndb_chain_indices")
+        loops = arrays.get("loops")
+        if loops is not None:
+            if loops.ndim != 2 or loops.shape[1] != 2:
+                raise ValueError("Binary CNDB loops must have shape (n_loops, 2).")
+            if begin or end != view.n_beads:
+                loops = loops[((loops > begin) & (loops <= end)).all(axis=1)] - begin
+        result = StructureTrajectory(
+            frames=OrderedDict(),
+            types=([_normalize_type_label(v) for v in labels] if labels is not None
+                   else ["UN"] * (end - begin)),
+            genomic_positions=genomic, title=view.current_trajectory or path.stem,
+            chain_ids=[_normalize_type_label(v) for v in chains] if chains is not None else None,
+            chain_indices=indices.tolist() if indices is not None else None,
+            sigma=beads("_ndb_sigma"), loops=loops,
+        )
+        root = read_tree(view.catalog, view.read, limit)
+        attrs = root["children"].get("Header", {}).get("attrs", {}) | root["attrs"]
+        metadata = {k: attrs[k].item() for k in ("title", "name", "genome") if k in attrs}
+        if genomic is None and (begin or end != view.n_beads):
+            result.genomic_positions = _default_genomic_positions(end - begin) + begin * 50_000
+        _check_memory_bytes(size + _estimated_payload_bytes(result), **budget)
+        result.frames = OrderedDict(
+            (key, view.get_coordinates(key, begin, end).astype(dtype, copy=False)) for key in keys
+        )
+        return result, metadata
 
 
 def _read_hdf5(path: Path, *, trajectory: str | None, frames=None, start=None,
@@ -814,7 +889,7 @@ def _resolve_input_format(path: Path, input_format: str) -> str:
         return "ndb"
     if info.detected_spacewalk:
         return "sw"
-    if info.detected_hdf5:
+    if info.detected_hdf5 or info.layout == "cndb-binary-v5":
         return info.file_type if info.file_type != "unknown" else "hdf5"
     return suffix_format
 

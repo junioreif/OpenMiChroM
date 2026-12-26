@@ -176,6 +176,12 @@ def _cndb(root, platform, threads):
         distance = np.linalg.norm(coordinates[:, :, None] - coordinates[:, None, :], axis=-1)
         expected = ((1 + np.tanh(3.22 * (1.78 - distance))) / 2).mean(axis=0)
         np.testing.assert_allclose(trajectory.traj2HiC(coordinates), expected)
+    for version in ("4.1", "5.0"):
+        copy = CndbTools.repack(path, root / f"archive-{version}.cndb", version=version)
+        with CndbTools.open(copy) as archive:
+            _require(archive.format_version == version, "Wrong archive version")
+            _require(archive.frame_ids == ["0", "7"], "Archive changed frame IDs")
+            np.testing.assert_array_equal(archive.xyz(), coordinates)
 
 
 def _converters(root, platform, threads):
@@ -286,6 +292,18 @@ def _stream(root, platform, threads):
         _require(all(stop - start + 1 < path.stat().st_size for start, stop in requests),
                  "Streaming fetched the entire CNDB instead of partial ranges")
         print(f"HTTP ranges: sidecar {sidecar_requests}; embedded {len(requests) - sidecar_requests}")
+    for version, count in (("4.1", 3), ("5.0", 2)):
+        # Leave enough space after the directory to exercise partial HTTP reads.
+        archive = root / f"remote-{version}.cndb"
+        sample = np.tile(coordinates, (1, 1024, 1))
+        with CndbTools.writer(archive, version=version, types=["A1"] * sample.shape[1],
+                              n_frames=2) as out:
+            out.write(0, sample[0])
+            out.write(7, sample[1])
+        with _range_server(archive) as (url, requests):
+            xyz = CndbTools.read_frame(url, 7, start=2, stop=102)
+            np.testing.assert_array_equal(xyz, sample[1, 2:102])
+            _require(len(requests) == count, f"Unexpected CNDB {version} request count")
 
 
 def _variants(root, platform, threads):

@@ -6,7 +6,6 @@ The :class:`~.cndbTools` class perform analysis from **cndb** or **ndb** - (Nucl
 Details about the NDB/CNDB file format can be found at the `Nucleome Data Bank <https://ndb.rice.edu/ndb-format>`__.
 """
 
-import h5py
 import numpy as np
 import os
 import ssl
@@ -14,7 +13,6 @@ from urllib.request import Request, urlopen
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from scipy.spatial import distance
-from OpenMiChroM._structural_io.converters import convert_structure_file
 
 from OpenMiChroM._cndb_stream.exceptions import CNDBFormatError, FrameNotFoundError
 from OpenMiChroM._cndb_stream.remote import validate_http_url
@@ -22,6 +20,14 @@ from OpenMiChroM._cndb_stream.version import (
     metadata_from_attrs,
     validate_format_metadata,
 )
+
+
+def __getattr__(name):
+    """Keep the historical converter import available without loading HDF5 at startup."""
+    if name == "convert_structure_file":
+        from ._structural_io.converters import convert_structure_file
+        return convert_structure_file
+    raise AttributeError(name)
 
 
 def _source_kind(source):
@@ -169,10 +175,8 @@ class _CNDBStreamBackend:
         index_url=None,
         **kwargs,
     ):
-        from OpenMiChroM._cndb_stream import IndexedCNDB
-
         from ._cndb_stream.http_file import download_url
-        from ._cndb_stream.paged import PagedCNDB
+        from ._cndb_stream.access import open_paged
         from ._cndb_stream.exceptions import MissingEmbeddedIndex
 
         h5_url = download_url(h5_url)
@@ -186,8 +190,9 @@ class _CNDBStreamBackend:
                 or "frames" in kwargs or "directory_url" in kwargs):
             if any(v is not None for v in (index_path, index_url, index_cache_path)) or strategy == "embedded":
                 raise ValueError("Paged reads cannot use an external index or embedded cache.")
-            self.traj = PagedCNDB(h5_url, remote=True, trajectory=trajectory, **kwargs)
+            self.traj = open_paged(h5_url, remote=True, trajectory=trajectory, **kwargs)
         elif index_path is not None or index_url is not None:
+            from ._cndb_stream import IndexedCNDB
             if index_cache_path is not None:
                 raise ValueError(
                     "index_cache_path applies only to embedded indexes and cannot be "
@@ -201,6 +206,7 @@ class _CNDBStreamBackend:
                 **kwargs,
             )
         else:
+            from ._cndb_stream import IndexedCNDB
             try:
                 self.traj = IndexedCNDB.from_embedded_index(
                     h5_url=h5_url, trajectory=trajectory, index_cache_path=index_cache_path, **kwargs,
@@ -208,7 +214,7 @@ class _CNDBStreamBackend:
             except MissingEmbeddedIndex:
                 if strategy != "auto":
                     raise
-                self.traj = PagedCNDB(h5_url, remote=True, trajectory=trajectory,
+                self.traj = open_paged(h5_url, remote=True, trajectory=trajectory,
                                        timeout=kwargs.get("timeout", 30))
 
     @property
@@ -264,9 +270,9 @@ class _CNDBStreamBackend:
 
 
 class _CNDBLocalPagedBackend(_CNDBStreamBackend):
-    def __init__(self, path, trajectory):
-        from ._cndb_stream.paged import PagedCNDB
-        self.traj = PagedCNDB(path, remote=False, trajectory=trajectory)
+    def __init__(self, path, trajectory, **kwargs):
+        from ._cndb_stream.access import open_paged
+        self.traj = open_paged(path, remote=False, trajectory=trajectory, **kwargs)
 
 
 class _CNDBLocalIndexedBackend(_CNDBStreamBackend):
@@ -416,8 +422,6 @@ class cndbTools:
         if mode != "auto":
             raise ValueError("Only mode='auto' is currently supported by CndbTools.open().")
 
-        from OpenMiChroM._structural_io import detect_structural_file
-
         detect_kwargs = {
             key: kwargs[key]
             for key in ("timeout", "sample_size", "verify_ssl")
@@ -446,6 +450,13 @@ class cndbTools:
             except (RangeRequestUnsupportedError, RemoteAccessError) as exc:
                 if not allow_download:
                     raise ValueError(f"Remote structural file cannot be streamed safely: {exc}") from exc
+        if kind == "local":
+            from ._cndb_stream.access import archive_path
+            path = Path(source).expanduser()
+            if path.is_file() and archive_path(path):
+                return cls().load(path, trajectory=trajectory, **{
+                    k: v for k, v in stream_kwargs.items() if k in ("frames", "annotations")})
+        from OpenMiChroM._structural_io import detect_structural_file
         info = detect_structural_file(source, **detect_kwargs)
         if info.is_remote:
             if allow_download:
@@ -533,9 +544,6 @@ class cndbTools:
             return self
         if any(value is not None for value in (index_cache_path, index_path, index_url)):
             raise ValueError("Remote index and trajectory options cannot be used with a local path.")
-        if kwargs:
-            raise TypeError(f"Unexpected local CNDB options: {sorted(kwargs)}")
-
         path = Path(source).expanduser()
         if not path.exists():
             raise FileNotFoundError(f"Local CNDB/NDB file does not exist: {path}")
@@ -543,6 +551,14 @@ class cndbTools:
             raise FileNotFoundError(f"Local CNDB/NDB source is not a regular file: {path}")
         self.close()
         try:
+            from ._cndb_stream.access import archive_path
+            if archive_path(path) and not set(kwargs) - {"frames", "annotations"}:
+                self._stream_backend = _CNDBLocalPagedBackend(path, trajectory, **kwargs)
+                self._load_backend_metadata(is_remote=False)
+                return self
+            if kwargs:
+                raise TypeError(f"Unexpected local CNDB options: {sorted(kwargs)}")
+            import h5py
             if path.suffix.lower() == ".ndb":
                 try:
                     path = self.ndb_to_cndb(path, path.with_suffix(".cndb"))
@@ -578,6 +594,7 @@ class cndbTools:
         return self
 
     def _load_local_metadata(self, path):
+        import h5py
         from ._cndb_stream.layout import frame_name
         from ._cndb_stream.utils import sort_frame_ids
 
@@ -652,15 +669,15 @@ class cndbTools:
         Pass return_stats=True for (coordinates, stats). The statistics count
         HTTP requests and response payload bytes, both zero for a local file.
         """
-        from ._cndb_stream.paged import PagedCNDB
-        from ._cndb_stream.layout import frame_name
-        if not frame_name(str(frame)):
+        from ._cndb_stream.access import open_paged
+        label = str(frame).removeprefix("t_")
+        if not label.isascii() or not label.isdigit():
             raise ValueError("Expected a numeric frame ID or t_ label.")
         remote = _source_kind(source) == "remote"
         if not remote:
             source = Path(source).expanduser()
-        reader = PagedCNDB(source, remote=remote, trajectory=trajectory,
-                           timeout=timeout, frames=[frame], annotations=False)
+        reader = open_paged(source, remote=remote, trajectory=trajectory,
+                            timeout=timeout, frames=[frame], annotations=False)
         try:
             xyz = reader.get_coordinates(reader.frame_ids[0], start, stop)
             if return_stats:
@@ -677,21 +694,21 @@ class cndbTools:
 
     @staticmethod
     def repack(source, output, *, version, compression=None, fast_start=False):
-        """Make a verified 2.1, 3.0 or 4.0 copy without overwriting an existing file."""
+        """Make a verified 2.1, 3.0, 4.0, 4.1 or 5.0 copy without replacing a file."""
         from ._cndb_stream.repack import repack_cndb
         return repack_cndb(source, output, version=version, compression=compression, fast_start=fast_start)
 
     @staticmethod
     def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None,
-               fast_start=False):
-        """Write CNDB 4.0 one frame at a time in a context manager.
+               fast_start=False, version="4.0"):
+        """Write CNDB 4.0, hybrid 4.1 or native 5.0 one frame at a time.
 
         Supply a known frame count and call ``write(frame_id, xyz)`` in order.
         Coordinate precision is inferred from the first frame unless specified.
         """
         from ._cndb_stream.direct_writer import writer
         return writer(output, types=types, n_frames=n_frames, genomic_positions=genomic_positions,
-                      trajectory=trajectory, dtype=dtype, fast_start=fast_start)
+                      trajectory=trajectory, dtype=dtype, fast_start=fast_start, version=version)
 
     @staticmethod
     def convert(source=None, output=None, *, input_path=None, output_path=None, **kwargs):
@@ -742,6 +759,7 @@ class cndbTools:
                 if key in kwargs and format_key(kwargs[key]) != format_key(value):
                     raise ValueError(f"{alias} and {key} disagree.")
                 kwargs[key] = value
+        from ._structural_io.converters import convert_structure_file
         return convert_structure_file(source, output, **kwargs)
 
     @staticmethod
@@ -835,6 +853,7 @@ class cndbTools:
         if not selected_frames:
             return np.empty((0, selection.size, axes.size), dtype=float)
 
+        import h5py
         frame_list = []
         for frame_id in selected_frames:
             try:
@@ -895,7 +914,11 @@ class cndbTools:
             transferred_rows = sum(stop - start for start, stop in ranges)
             planned_transferred_bytes = transferred_rows * 3 * itemsize
             measured_transferred_bytes = max(0, data_bytes_after - data_bytes_before)
-            transferred_bytes = max(planned_transferred_bytes, measured_transferred_bytes)
+            # Compressed wire bytes may be smaller than the decoded selection.
+            if self.is_remote and self.format_version in ("4.1", "5.0"):
+                transferred_bytes = measured_transferred_bytes
+            else:
+                transferred_bytes = max(planned_transferred_bytes, measured_transferred_bytes)
             requested_bytes = requested_rows * 3 * itemsize
             self._stream_selection_stats["coordinate_range_requests"] += len(ranges)
             self._stream_selection_stats["requested_data_bytes"] += requested_bytes
@@ -945,14 +968,24 @@ class cndbTools:
             from OpenMiChroM._structural_io import coalesce_indices
 
             ranges = coalesce_indices(selection, max_gap=max_gap)
+            block = getattr(getattr(self._stream_backend, "traj", None), "block_beads", None)
+            if block:
+                # Don't fetch the same compressed chunk twice. Adjacent
+                # slots can also be obtained with a single HTTP range.
+                combined = []
+                for left, right in ranges:
+                    if combined and left // block <= (combined[-1][1] - 1) // block + 1:
+                        combined[-1] = (combined[-1][0], right)
+                    else:
+                        combined.append((left, right))
+                ranges = combined
             if len(ranges) <= max_ranges:
-                offsets = {}
-                cursor = 0
-                for range_start, range_stop in ranges:
-                    for absolute in range(range_start, range_stop):
-                        offsets[absolute] = cursor + absolute - range_start
-                    cursor += range_stop - range_start
-                post_selection = np.array([offsets[int(index)] for index in selection], dtype=int)
+                # Offset only the requested indices, not every bead inside
+                # potentially large enclosing compressed blocks.
+                left, right = np.asarray(ranges, dtype=int).T
+                starts = np.cumsum(right - left) - (right - left)
+                owner = np.searchsorted(left, selection, side="right") - 1
+                post_selection = selection - left[owner] + starts[owner]
                 return ranges, post_selection, int(selection.size), "coalesced-ranges"
 
         return [(start, stop)], selection - start, int(selection.size), "enclosing-range"

@@ -42,7 +42,7 @@ def _fill_cube(layout, cube):
         cube[i] = layout.read(key)
 
 
-def _write(layout, dest, version, compression):
+def _frame_info(layout):
     ids = layout.ids
     if layout.cube is not None:
         if layout.cube.attrs or set(layout.group["frame_ids"].attrs) - {"prefix"}:
@@ -60,6 +60,12 @@ def _write(layout, dest, version, compression):
         raise CNDBFormatError("Cannot losslessly represent noncanonical or mixed frame labels.")
     if layout.dtype.kind != "f" or layout.dtype.itemsize not in (4, 8):
         raise CNDBFormatError("Repacking requires float32 or float64 coordinates.")
+    return prefix, numbers
+
+
+def _write(layout, dest, version, compression):
+    prefix, numbers = _frame_info(layout)
+    ids = layout.ids
     nested = dest.name != "/"
     if version == "2.1":
         # Dense groups store the link count in the header. Old-style groups
@@ -84,13 +90,22 @@ def _write(layout, dest, version, compression):
             raise CNDBFormatError("Cannot discard spatial_position attributes.")
         table = dest.create_dataset("frame_ids", data=numbers, dtype="<i8")
         options = {}
+        if version == "4.1":
+            options.update(chunks=(1, layout.n, 3), compression="gzip", shuffle=True)
         if version == "3.0":
             options["chunks"] = (1, min(layout.n, 8192), 3)
             if compression:
                 options.update(compression="gzip", shuffle=True)
-        cube = dest.create_dataset("coordinates", (len(ids), layout.n, 3), dtype=layout.dtype, **options)
-        if version == "3.0":
-            _fill_cube(layout, cube)
+        source = layout.cube
+        if (version == "4.1" and source is not None and source.chunks == options["chunks"]
+                and source.compression == "gzip" and source.shuffle and not source.fletcher32
+                and source.scaleoffset is None and source.id.get_create_plist().get_nfilters() == 2):
+            # HDF5 can copy compressed 3.0 chunks without a new compression pass.
+            layout.group.copy(source, dest, name="coordinates")
+        else:
+            cube = dest.create_dataset("coordinates", (len(ids), layout.n, 3), dtype=layout.dtype, **options)
+            if version in ("3.0", "4.1"):
+                _fill_cube(layout, cube)
     if prefix:
         table.attrs["prefix"] = prefix
 
@@ -100,18 +115,28 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
     from . import fast_start as fast
     if fast_start and version != "4.0":
         raise ValueError("Fast start is available only for CNDB 4.0.")
-    if version not in ("2.1", "3.0", "4.0"):
-        raise ValueError("Choose version='2.1', '3.0' or '4.0'.")
+    if version not in ("2.1", "3.0", "4.0", "4.1", "5.0"):
+        raise ValueError("Choose version='2.1', '3.0', '4.0', '4.1' or '5.0'.")
+    if version in ("4.1", "5.0") and compression is not None and not compression:
+        raise ValueError("CNDB 4.1 and 5.0 use built-in lossless compression.")
     if version == "4.0" and compression:
         raise ValueError("CNDB 4.0 requires uncompressed contiguous coordinates.")
     if compression is None:
         compression = version == "3.0"
     output = Path(output)
-    if output.exists():
+    if os.path.lexists(output):
         raise FileExistsError(output)
+    from .archive import NATIVE
+    with Path(source).open("rb") as probe:
+        if probe.read(8) == NATIVE:
+            if version != "4.0":
+                raise ValueError("Use version='4.0' to restore a native archive to HDF5 first.")
+            return _restore_binary(source, output, fast_start)
     with TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory, h5py.File(source, "r") as src:
         staged = Path(directory) / "staged.cndb"
-        old = packed(format_info(src))
+        metadata = format_info(src)
+        old = packed(metadata)
+        reserved = _RESERVED | ({"_cndb_chunks"} if metadata["cndb_format_version"] == "4.1" else set())
         names = trajectory_names(src, old)
         groups = names or ["/"]
         for name in groups:
@@ -125,23 +150,29 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
                     ("spatial_position" in src[k] or "coordinates" in src[k])
                     for k in src if not frame_name(k))):
                 raise CNDBFormatError("Cannot repack mixed simple and nested trajectories.")
-        with h5py.File(staged, "x", track_order=True, userblock_size=fast.SIZE if fast_start else None) as out:
+        if version == "5.0":
+            _write_binary(src, staged, names, old, reserved)
+            _check_archive(src, staged, groups, old)
+            os.link(staged, output)
+            return output
+        reserve = fast.SIZE if fast_start or version == "4.1" else None
+        with h5py.File(staged, "x", track_order=True, userblock_size=reserve) as out:
             seen = set()
             skip = set(names) | {"_index"}
             if not names:
-                skip.update(_RESERVED)
+                skip.update(reserved)
                 skip.update(k for k in src if frame_name(k))
             _copy_metadata(src, out, skip, seen)
             for name in groups:
                 group = out.create_group(name) if names else out
                 if names and version != "4.0":
-                    _copy_metadata(src[name], group, _RESERVED, seen)
+                    _copy_metadata(src[name], group, reserved, seen)
                 _write(Layout(src[name], old), group, version, compression)
             # Keep the 4.0 group headers and frame tables together, followed by
             # bead annotations. HDF5 allocates contiguous cubes on first write.
             if names and version == "4.0":
                 for name in names:
-                    _copy_metadata(src[name], out[name], _RESERVED, seen)
+                    _copy_metadata(src[name], out[name], reserved, seen)
             out.attrs.update(format="cndb", format_version=version)
             # Optional discovery hint, never used as the source of a repack.
             if names:
@@ -160,9 +191,17 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
                                             "nested_trajectories" if names else "root_numeric_frames"),
                               index_format="cndb-offsets" if version == "2.1" else "",
                               index_dataset="_cndb_offsets" if version == "2.1" else "")
+                if version == "4.1":
+                    header.update(indexed=True, index_format="cndb-chunks", index_dataset="_cndb_chunks")
             if version == "4.0":
                 for name in groups:
                     _fill_cube(Layout(src[name], old), out[name]["coordinates"])
+        if version == "4.1":
+            from .hybrid import seal
+            seal(staged)
+            _check_archive(src, staged, groups, old)
+            os.link(staged, output)
+            return output
         with h5py.File(staged, "r") as check:
             for name in groups:
                 a, b = Layout(src[name], old), Layout(check[name], version != "2.1")
@@ -174,6 +213,160 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
                 for key in a.ids:
                     if a.read(key).tobytes() != b.read(key).tobytes():
                         raise CNDBFormatError(f"Coordinate mismatch at {name}/{key}.")
+        if fast_start:
+            fast.seal(staged)
+        os.link(staged, output)
+    return output
+
+
+def _frames(layout):
+    """Keep packed input reads sequential and bounded, even for large archives."""
+    if layout.cube is None:
+        for key in layout.ids:
+            if layout.dataset(key).attrs:
+                raise CNDBFormatError(f"Cannot discard per-frame attributes on {key}.")
+            yield layout.read(key)
+    else:
+        step = max(1, 16 * 1024**2 // (layout.n * 3 * layout.dtype.itemsize))
+        for begin in range(0, len(layout.ids), step):
+            yield from layout.cube[begin:begin + step]
+
+
+def _check_archive(src, staged, groups, old):
+    from .access import open_paged
+    for name in groups:
+        layout = Layout(src[name], old)
+        reader = open_paged(staged, remote=False, trajectory=name, annotations=False)
+        try:
+            if (layout.ids != reader.frame_ids or layout.dtype != reader.series.dtype
+                    or layout.n != reader.n_beads):
+                raise CNDBFormatError("Repacked trajectory metadata mismatch.")
+            for i, expected in enumerate(_frames(layout)):
+                actual = reader.series.coordinates(i, None, None)
+                if actual.tobytes() != expected.tobytes():
+                    raise CNDBFormatError(f"Coordinate mismatch at {name}/{layout.ids[i]}.")
+        finally:
+            reader.close()
+
+
+def _snapshot(obj, skip, seen, depth=0):
+    """Snapshot only self-contained data; never follow external or shared links."""
+    from .archive import MAX_PAGE
+    address = h5py.h5o.get_info(obj.id).addr
+    if address in seen or depth > 32:
+        raise CNDBFormatError("Cannot copy cyclic, shared or excessively nested metadata.")
+    seen.add(address)
+    node = {"attrs": {}}
+    for name, value in obj.attrs.items():
+        dtype = obj.attrs.get_id(name).dtype
+        if h5py.check_dtype(ref=dtype) or isinstance(value, h5py.Reference):
+            raise CNDBFormatError("Cannot store HDF5 references as native annotations.")
+        if name != "_index_offset":
+            node["attrs"][name] = np.asarray(value, dtype=dtype)
+    if isinstance(obj, h5py.Dataset):
+        if (obj.shape is None or obj.nbytes > MAX_PAGE or h5py.check_dtype(ref=obj.dtype)
+                or (obj.dtype.hasobject and h5py.check_string_dtype(obj.dtype) is None)):
+            raise CNDBFormatError("Unsupported or oversized annotation dataset.")
+        node["data"] = np.asarray(obj[()], dtype=obj.dtype)
+    elif isinstance(obj, h5py.Group):
+        node["children"] = {k: _snapshot(child(obj, k), (), seen, depth + 1) for k in obj if k not in skip}
+    else:
+        raise CNDBFormatError("Unsupported annotation object.")
+    return node
+
+
+def _write_binary(src, path, names, old, reserved):
+    from .archive import NATIVE, NATIVE_SIZE, write_directory
+    from .binary import TileWriter
+    from .metadata import group, write_tree
+    catalog = {"trajectories": {}}
+    seen = set()
+    root = _snapshot(src, set(names) | {"_index"}, seen) if names else group()
+    with path.open("x+b") as stream:
+        stream.write(bytes(NATIVE_SIZE))
+        for name in names or ["/"]:
+            layout = Layout(src[name], old)
+            prefix, numbers = _frame_info(layout)
+            if layout.cube is None and names and layout.spatial.attrs:
+                raise CNDBFormatError("Cannot discard spatial_position attributes.")
+            skip = reserved | (set() if old else set(layout.ids))
+            tree = _snapshot(src[name], skip, seen)
+            if not names:
+                root["attrs"], tree["attrs"] = tree["attrs"], {}
+                if "Header" in tree["children"]:
+                    root["children"]["Header"] = tree["children"].pop("Header")
+            tiles = TileWriter(layout.n)
+            with tiles.buffer:
+                for frame in _frames(layout):
+                    tiles.append(frame)
+                entry = tiles.finish(stream, numbers, prefix, layout.n, layout.dtype)
+            write_tree(entry, stream, tree)
+            catalog["trajectories"][name] = entry
+        for key in ("format", "format_version", "_cndb_trajectories"):
+            root["attrs"].pop(key, None)
+        if "Header" in root["children"]:
+            attrs = root["children"]["Header"]["attrs"]
+            for key in ("index_compressed_nbytes", "index_object_count"):
+                attrs.pop(key, None)
+            attrs.update(format_version="5.0", indexed=True, frame_layout="tiled",
+                         index_format="cndb-native", index_dataset="")
+        write_tree(catalog, stream, root)
+        write_directory(stream, NATIVE, catalog)
+
+
+def _restore_tree(tree, dest):
+    for key, value in tree["attrs"].items():
+        dest.attrs.create(key, value, dtype=value.dtype)
+    for key, node in tree.get("children", {}).items():
+        if "data" in node:
+            data = node["data"]
+            item = dest.create_dataset(key, data=data, dtype=data.dtype)
+        else:
+            item = dest.create_group(key)
+        _restore_tree(node, item)
+
+
+def _restore_binary(source, output, fast_start):
+    """Return to conventional HDF5, with the same values, IDs and annotations."""
+    from contextlib import closing
+    from . import fast_start as fast
+    from .access import open_paged
+    from .archive import NATIVE_SIZE, read_directory
+    from .metadata import read_tree
+
+    with Path(source).open("rb") as file:
+        _, catalog = read_directory(file.read(NATIVE_SIZE), os.fstat(file.fileno()).st_size)
+    groups = list(catalog["trajectories"])
+    with TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory:
+        staged = Path(directory) / "staged.cndb"
+        with h5py.File(staged, "x", userblock_size=fast.SIZE if fast_start else None) as out:
+            for i, name in enumerate(groups):
+                with closing(open_paged(source, remote=False, trajectory=name, annotations=False)) as view:
+                    if i == 0:
+                        _restore_tree(read_tree(view.catalog, view.read), out)
+                        out.attrs.update(format="cndb", format_version="4.0")
+                        if "Header" in out:
+                            out["Header"].attrs.update(format_version="4.0", indexed=False,
+                                                       frame_layout="packed", index_format="", index_dataset="")
+                        data = json.dumps(groups, separators=(",", ":")).encode("ascii")
+                        if name != "/" and len(data) <= 32768:
+                            out.attrs["_cndb_trajectories"] = np.bytes_(data)
+                    dest = out.create_group(name) if name != "/" else out
+                    _restore_tree(read_tree(view.entry, view.read), dest)
+                    series = view.series
+                    ids = np.fromiter((int(k.removeprefix("t_")) for k in view.frame_ids),
+                                      dtype="<i8", count=view.n_frames)
+                    table = dest.create_dataset("frame_ids", data=ids)
+                    if series.prefix:
+                        table.attrs["prefix"] = series.prefix
+                    dest.create_dataset("coordinates", (series.count, series.n, 3), dtype=series.dtype)
+            for name in groups:
+                cube = out[name]["coordinates"]
+                with closing(open_paged(source, remote=False, trajectory=name, annotations=False)) as view:
+                    for row in range(view.n_frames):
+                        cube[row] = view.series.coordinates(row, None, None)
+        with h5py.File(staged, "r") as check:
+            _check_archive(check, source, groups, True)
         if fast_start:
             fast.seal(staged)
         os.link(staged, output)
