@@ -26,10 +26,10 @@ def archives(tmp_path, monkeypatch):
             group["types"] = [b"A1", b"B2"] * 64
             group["genomic_position"] = np.arange(256).reshape(128, 2)
             frames = group.create_group("spatial_position")
-            for frame in range(1, 10):
+            for frame in range(1, 13):
                 frames[str(frame)] = np.arange(384, dtype="f4").reshape(128, 3) + frame
     write_embedded_index(original)
-    monkeypatch.setitem(bench.COUNTS, "sample", (2, 9))
+    monkeypatch.setitem(bench.COUNTS, "sample", (2, 12))
     monkeypatch.setitem(bench.ORIGINALS, "sample", (original.stat().st_size, None))
     with pytest.warns(LegacyCNDBVersionWarning):
         for ver in ("2.1", "3.0", "4.0"):
@@ -64,10 +64,12 @@ def test_paired_frames_and_index_timing(archives, include_v4):
     assert set(report["summary"]) == expected
     ids = [row["ids"] for row in report["trials"]["original"]]
     regions = [row["region_id"] for row in report["trials"]["original"]]
-    assert sorted(sum(ids, []) + regions) == list(range(1, 10))
+    singles = [row["single_frame_id"] for row in report["trials"]["original"]]
+    assert sorted(sum(ids, []) + regions + singles) == list(range(1, 13))
     for rows in report["trials"].values():
         assert [row["ids"] for row in rows] == ids
         assert [row["region_id"] for row in rows] == regions
+        assert [row["single_frame_id"] for row in rows] == singles
         for row in rows:
             assert 0 <= row["index_lookup_s"] <= row["open_s"] <= row["cold_s"]
             assert 0 < row["cold_bytes"] <= row["total_bytes"]
@@ -79,8 +81,9 @@ def test_paired_frames_and_index_timing(archives, include_v4):
             assert row["index_payload_bytes"] > 0
             assert row["index_transfer_requests"] == 1
             assert row["index_transfer_s"] >= 0 and row["single_frame_s"] >= 0
+            assert row["single_frame_bytes"] > 0 and row["single_frame_requests"] > 0
     for version in ("3.0", "4.0") if include_v4 else ("3.0",):
-        assert report["summary"][version]["index_payload_bytes"]["median"] == 9 * 8
+        assert report["summary"][version]["index_payload_bytes"]["median"] == 12 * 8
     if include_v4:
         assert report["summary"]["4.0"]["region_requests"]["median"] == 1
         assert report["summary"]["4.0"]["region_bytes"]["median"] == 1200

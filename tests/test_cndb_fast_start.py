@@ -21,6 +21,9 @@ def test_fast_start_has_two_http_requests(tmp_path, name, dtype, monkeypatch):
     with h5py.File(path) as h5:
         assert h5.userblock_size == 16384
         np.testing.assert_array_equal(h5[name or "/"]["coordinates"][:], data)
+    local, info = CndbTools.read_frame(path, 40, trajectory=name, return_stats=True)
+    assert local.tobytes() == data[0].tobytes()
+    assert info == {"http_requests": 0, "bytes_read": 0}
     calls = []
     original = RangeFile.fetch
 
@@ -37,11 +40,13 @@ def test_fast_start_has_two_http_requests(tmp_path, name, dtype, monkeypatch):
                 np.testing.assert_array_equal(reader.xyz(frames=[90])[0], data[1])
         for frame, sl in ((140, slice(70, 170)), (40, slice(None)), (90, slice(-4, None))):
             calls.clear()
-            actual = CndbTools.read_frame(url, frame, trajectory=name, start=sl.start, stop=sl.stop)
+            actual, info = CndbTools.read_frame(url, frame, trajectory=name, start=sl.start,
+                                                stop=sl.stop, return_stats=True)
             assert actual.tobytes() == data[(frame - 40)//50, sl].tobytes()
             assert len(calls) == 2
             assert calls[0][0] == 0
             assert calls[1][1] - calls[1][0] == actual.nbytes
+            assert info == {"http_requests": 2, "bytes_read": 32768 + actual.nbytes}
         with pytest.raises(FrameNotFoundError):
             CndbTools.read_frame(url, 70, trajectory=name)
         with path.open("r+b") as f:

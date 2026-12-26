@@ -67,7 +67,7 @@ def index_transfer(url, trajectory, version):
                     index_transfer_requests=stream.requests - requests)
 
 
-def trial(url, trajectory, ids, version, region_id):
+def trial(url, trajectory, ids, version, region_id, single_id):
     """First read includes opening the URL with no hints about requested frames."""
     start = perf_counter()
     with CndbTools().load(url, trajectory=trajectory, timeout=90) as reader:
@@ -102,11 +102,15 @@ def trial(url, trajectory, ids, version, region_id):
     # Independently open by known ID. For legacy files this can skip the
     # global object index. This measurement is NOT added to cold_s.
     start = perf_counter()
-    direct = CndbTools.read_frame(url, ids[-1], trajectory=trajectory, timeout=90)
+    direct, traffic = CndbTools.read_frame(url, single_id, trajectory=trajectory, timeout=90,
+                                           return_stats=True)
     result["single_frame_s"] = perf_counter() - start
-    np.testing.assert_array_equal(direct, coordinates[-1][0])
+    result.update(single_frame_id=single_id, single_frame_bytes=traffic["bytes_read"],
+                  single_frame_requests=traffic["http_requests"])
+    if direct.shape != coordinates[0].shape[1:] or not traffic["http_requests"]:
+        raise ValueError("Unexpected single-frame shape or non-remote read.")
     result.update(index_transfer(url, trajectory, version))
-    return result, sample
+    return result, (*sample, direct)
 
 
 def summary(rows):
@@ -114,7 +118,8 @@ def summary(rows):
         median, p95 = np.percentile(values, (50, 95))
         return {"median": float(median), "p95": float(p95)}
     scalar = ("index_lookup_s", "index_bytes", "index_transfer_s", "index_payload_bytes",
-              "index_transfer_requests", "single_frame_s", "open_s", "open_requests",
+              "index_transfer_requests", "single_frame_s", "single_frame_bytes",
+              "single_frame_requests", "open_s", "open_requests",
               "first_read_s", "first_read_requests", "first_read_bytes",
               "cold_s", "cold_bytes", "cold_requests", "region_s", "region_requests",
               "region_bytes", "region_payload_bytes")
@@ -188,7 +193,7 @@ def compare(accession, base, *, trajectory=GROUP, repeats=6, warm=4, seed=420, i
         if (trajectory is not None and trajectory not in names) or (groups is not None and names != groups):
             raise ValueError("Mismatched or missing trajectories.")
         groups = names
-    n = warm + 2  # first full frame, warm full frames, separate region
+    n = warm + 3  # first full frame, warm frames, separate region and one-shot read
     rng = random.Random(seed)
     frames = rng.sample(range(1, COUNTS[accession][1]+1), repeats*n)
     targets = [trajectory] * repeats if trajectory is not None else rng.sample(sorted(groups), repeats)
@@ -198,7 +203,7 @@ def compare(accession, base, *, trajectory=GROUP, repeats=6, warm=4, seed=420, i
         selected = frames[n*i:n*(i+1)]
         reference = None
         for version in order:
-            row, sample = trial(urls[version], target, selected[:-1], version, selected[-1])
+            row, sample = trial(urls[version], target, selected[:-2], version, *selected[-2:])
             row.update(trajectory=target, frame_bytes=sample[3][0].nbytes)
             if reference is None:
                 reference = sample

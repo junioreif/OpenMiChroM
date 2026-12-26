@@ -637,12 +637,15 @@ class cndbTools:
     
 
     @staticmethod
-    def read_frame(source, frame, *, trajectory=None, start=None, stop=None, timeout=30):
+    def read_frame(source, frame, *, trajectory=None, start=None, stop=None, timeout=30,
+                   return_stats=False):
         """Read one stored frame ID as (beads, 3) without loading annotations.
 
         Accepts a local CNDB file or HTTP(S) URL. The optional bead interval
         is zero-based and excludes stop. For repeated access prefer load()
         and xyz() so that the connection and directory can be reused.
+        Pass return_stats=True for (coordinates, stats). The statistics count
+        HTTP requests and response payload bytes, both zero for a local file.
         """
         from contextlib import ExitStack
         from ._cndb_stream.fast_start import MAGIC, locate
@@ -653,17 +656,20 @@ class cndbTools:
             raise ValueError("Expected a numeric frame ID or t_ label.")
         remote = _source_kind(source) == "remote"
         with ExitStack() as stack:
-            if remote:
-                source = stack.enter_context(RangeFile(source, timeout))
-                if source.pages[0].startswith(MAGIC):
-                    offset, n, dtype = locate(source, trajectory, frame)
-                    return contiguous_read(source, offset, n, dtype, start, stop)
+            source = (stack.enter_context(RangeFile(source, timeout)) if remote
+                      else Path(source).expanduser())
+            if remote and source.pages[0].startswith(MAGIC):
+                offset, n, dtype = locate(source, trajectory, frame)
+                xyz = contiguous_read(source, offset, n, dtype, start, stop)
             else:
-                source = Path(source).expanduser()
-            reader = PagedCNDB(source, remote=remote, trajectory=trajectory,
-                               timeout=timeout, frames=[frame], annotations=False)
-            stack.callback(reader.close)
-            return reader.get_coordinates(reader.frame_ids[0], start, stop)
+                reader = PagedCNDB(source, remote=remote, trajectory=trajectory,
+                                   timeout=timeout, frames=[frame], annotations=False)
+                stack.callback(reader.close)
+                xyz = reader.get_coordinates(reader.frame_ids[0], start, stop)
+            if return_stats:
+                return xyz, {"http_requests": source.requests if remote else 0,
+                             "bytes_read": source.bytes_read if remote else 0}
+            return xyz
 
     @staticmethod
     def build_remote_index(source, output, *, trajectory, timeout=30):

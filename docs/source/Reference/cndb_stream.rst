@@ -42,12 +42,19 @@ stored IDs, not by their position in a list.
    url = ("https://encode-public.s3.amazonaws.com/2023/02/02/"
           "7f75d816-342a-4b49-adbd-aaa499dc5201/ENCFF161DID.cndb")
    # One frame, no type or genomic annotations. Only beads 0 to 99.
-   positions = CndbTools.read_frame(url, 7312, trajectory="replica1_chr1", stop=100)
+   positions, traffic = CndbTools.read_frame(
+       url, 7312, trajectory="replica1_chr1", stop=100, return_stats=True
+   )
+   print(traffic["http_requests"], traffic["bytes_read"])
 
    # Keep the connection open for repeated reads and analysis.
    with CndbTools.open(url, trajectory="replica1_chr1") as reader:
        print(reader.format_version, reader.indexed, reader.Nframes)
        xyz = reader.xyz(frames=[7312, 1, 9999], beadSelection=range(100))
+
+Without ``return_stats=True``, ``read_frame()`` returns just the coordinates.
+The optional counters include remote metadata and exclude HTTP headers.
+They are zero for local files.
 
 If you already know the IDs, pass ``frames=[7312, 1, 9999]`` **when opening**
 the URL. For numeric-frame archives this skips downloading the global index.
@@ -215,8 +222,10 @@ checks the returned data and reports individual times, medians and p95.
 that open. ``index_transfer_s`` separately requests only the directory's
 stored bytes, after locating it on a new connection. It includes HTTP latency
 but excludes connection setup and decoding. It is not added to ``cold_s``.
-``single_frame_s`` opens a fresh connection to read a known ID without
-annotations. ``warm_s`` measures different frames on the same open connection.
+``single_frame_s`` opens a fresh connection to read a separate, randomly
+selected ID without annotations. ``single_frame_bytes`` includes the directory
+and metadata needed for that request. ``warm_s`` measures different frames
+on the same open connection.
 ``region_s`` measures up to 100 contiguous beads on another frame.
 The client uses no local data or index files. Server caches are not flushed.
 Stop the server after testing. To measure just the published original from
