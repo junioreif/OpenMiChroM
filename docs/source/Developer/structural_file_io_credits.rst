@@ -33,12 +33,18 @@ CNDB streaming: tools and developers
 * **The h5py contributors and The HDF Group** provide
   `h5py <https://docs.h5py.org/en/stable/>`_ and
   `HDF5 <https://www.hdfgroup.org/solutions/hdf5/>`_. OpenMiChroM uses them to
-  read, inspect, and write local CNDB files. The remote path uses pyfive for
-  metadata and Python's ``urllib`` for HTTP requests.
+  read, inspect, and write HDF5-based CNDB files. The legacy indexed
+  path uses pyfive for HDF5 metadata and Python's ``urllib`` for HTTP
+  requests. These are distinct from the experimental binary path.
 * **The NumPy and Python communities** provide coordinate arrays and the
   standard-library tools used to request, decode, and process file contents.
   See NumPy's `citation guidance <https://numpy.org/citing-numpy/>`_ when
   reporting work that relies on it.
+
+The experimental :doc:`CNDB 5.0 binary format </Reference/cndb_archive_layout>`
+uses its own directory, slot addressing and lossless coordinate transform.
+It uses NumPy and Python's ``zlib`` and ``http.client``; it does not use an
+HDF5 object index, Pyfive or a Zarr store to decode native blocks.
 
 OpenMiChroM connects these components through ``CndbTools`` and adds CNDB
 selection, analysis, caching, and transfer statistics. The integration grew

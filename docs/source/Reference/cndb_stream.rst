@@ -289,7 +289,7 @@ read exactly the selected coordinate bytes; 4.1 decompresses the entire
 frame even for a small region. In 5.0, no previous frame is needed to
 decode a block. Differences are computed on integer bit patterns, without
 rounding the original floats. A block is stored raw if compression would
-increase its size.
+not reduce its size.
 
 Both formats are for **immutable** files. Write a new copy after edits.
 4.1 uses a 16 KiB HDF5 user block and 5.0 reserves 32 KiB at the front.
@@ -307,7 +307,8 @@ To run a small round-trip and HTTP check without downloading example files:
 
    $ python -m OpenMiChroM.test --only cndb --only stream
 
-For developers implementing a reader, see :doc:`cndb_archive_layout`.
+For the binary layout, decoder steps and a worked HTTP byte-range example,
+see :doc:`cndb_archive_layout`.
 
 .. toctree::
    :hidden:
@@ -505,10 +506,12 @@ internet access. The optional live ENCODE check is enabled by
 Credits and related references
 ==============================
 
-CNDB streaming builds on Jim Robinson's ``hdf5-indexer`` and
+Streaming legacy indexed HDF5 files builds on Jim Robinson's ``hdf5-indexer`` and
 ``hdf5-indexed-reader`` projects and an adapted ``pyfive`` reader by Jonathan
 J. Helmus and the Pyfive Development Team and contributors. See
 :doc:`software credits </Developer/structural_file_io_credits>` for their roles,
-the Zarr-derived selection code, h5py/HDF5, and license notices. Use the
+the Zarr-derived selection code, h5py/HDF5, and license notices. Native
+5.0 shares the idea of locating data before reading it, but calculates
+coordinate addresses from its own directory without an HDF5 index. Use the
 :doc:`citation guide <citing>` to credit the NDB/CNDB resource and the data
 producers for your selected trajectory.
