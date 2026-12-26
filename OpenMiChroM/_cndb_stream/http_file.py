@@ -49,7 +49,10 @@ class RangeFile(io.RawIOBase):
         self.connection = self.size = self.etag = None
         try:
             self.pages[0] = self.fetch(0, page_size)
-            if not self.pages[0].startswith(b"\x89HDF\r\n\x1a\n"):
+            # A valid HDF5 file can start with a power-of-two user block.
+            signature = b"\x89HDF\r\n\x1a\n"
+            if not any(self.pages[0].startswith(signature, offset)
+                       for offset in (0, 512, 1024, 2048, 4096, 8192, 16384)):
                 raise RemoteAccessError("Expected HDF5, not a preview or login page.")
         except BaseException:
             self.close()

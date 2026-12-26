@@ -58,7 +58,7 @@ class _Frames:
 
 
 @contextmanager
-def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None):
+def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None, fast_start=False):
     """Write exactly n_frames via write(id, xyz), publishing on successful exit only.
 
     Use one float32 or float64 array of shape (len(types), 3) per frame.
@@ -83,7 +83,8 @@ def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, 
             raise ValueError("Expected integer genomic positions of shape (beads, 2).")
     with TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory:
         staged = Path(directory) / "trajectory.cndb"
-        with h5py.File(staged, "x") as root:
+        from . import fast_start as fast
+        with h5py.File(staged, "x", userblock_size=fast.SIZE if fast_start else None) as root:
             root.attrs.update(format="cndb", format_version="4.0")
             group = root
             if trajectory is not None:
@@ -103,4 +104,6 @@ def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, 
             yield frames
             if frames._row != count:
                 raise ValueError(f"Expected {count} frames, received {frames._row}.")
+        if fast_start:
+            fast.seal(staged)
         os.link(staged, output)

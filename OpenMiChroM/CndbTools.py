@@ -644,17 +644,26 @@ class cndbTools:
         is zero-based and excludes stop. For repeated access prefer load()
         and xyz() so that the connection and directory can be reused.
         """
-        from ._cndb_stream.paged import PagedCNDB
+        from contextlib import ExitStack
+        from ._cndb_stream.fast_start import MAGIC, locate
+        from ._cndb_stream.http_file import RangeFile
+        from ._cndb_stream.paged import PagedCNDB, contiguous_read
         from ._cndb_stream.layout import frame_name
         if not frame_name(str(frame)):
             raise ValueError("Expected a numeric frame ID or t_ label.")
         remote = _source_kind(source) == "remote"
-        reader = PagedCNDB(source if remote else Path(source).expanduser(), remote=remote,
-                           trajectory=trajectory, timeout=timeout, frames=[frame], annotations=False)
-        try:
+        with ExitStack() as stack:
+            if remote:
+                source = stack.enter_context(RangeFile(source, timeout))
+                if source.pages[0].startswith(MAGIC):
+                    offset, n, dtype = locate(source, trajectory, frame)
+                    return contiguous_read(source, offset, n, dtype, start, stop)
+            else:
+                source = Path(source).expanduser()
+            reader = PagedCNDB(source, remote=remote, trajectory=trajectory,
+                               timeout=timeout, frames=[frame], annotations=False)
+            stack.callback(reader.close)
             return reader.get_coordinates(reader.frame_ids[0], start, stop)
-        finally:
-            reader.close()
 
     @staticmethod
     def build_remote_index(source, output, *, trajectory, timeout=30):
@@ -663,13 +672,14 @@ class cndbTools:
         return build_remote_index(source, output, trajectory=trajectory, timeout=timeout)
 
     @staticmethod
-    def repack(source, output, *, version, compression=None):
+    def repack(source, output, *, version, compression=None, fast_start=False):
         """Make a verified 2.1, 3.0 or 4.0 copy without overwriting an existing file."""
         from ._cndb_stream.repack import repack_cndb
-        return repack_cndb(source, output, version=version, compression=compression)
+        return repack_cndb(source, output, version=version, compression=compression, fast_start=fast_start)
 
     @staticmethod
-    def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None):
+    def writer(output, *, types, n_frames, genomic_positions=None, trajectory=None, dtype=None,
+               fast_start=False):
         """Write CNDB 4.0 one frame at a time in a context manager.
 
         Supply a known frame count and call ``write(frame_id, xyz)`` in order.
@@ -677,7 +687,7 @@ class cndbTools:
         """
         from ._cndb_stream.direct_writer import writer
         return writer(output, types=types, n_frames=n_frames, genomic_positions=genomic_positions,
-                      trajectory=trajectory, dtype=dtype)
+                      trajectory=trajectory, dtype=dtype, fast_start=fast_start)
 
     @staticmethod
     def convert(source=None, output=None, *, input_path=None, output_path=None, **kwargs):

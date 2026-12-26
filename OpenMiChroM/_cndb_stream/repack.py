@@ -95,8 +95,11 @@ def _write(layout, dest, version, compression):
         table.attrs["prefix"] = prefix
 
 
-def repack_cndb(source, output, *, version, compression=None):
+def repack_cndb(source, output, *, version, compression=None, fast_start=False):
     """Write a verified copy. CNDB 3.0 defaults to gzip; 4.0 requires contiguous storage."""
+    from . import fast_start as fast
+    if fast_start and version != "4.0":
+        raise ValueError("Fast start is available only for CNDB 4.0.")
     if version not in ("2.1", "3.0", "4.0"):
         raise ValueError("Choose version='2.1', '3.0' or '4.0'.")
     if version == "4.0" and compression:
@@ -122,7 +125,7 @@ def repack_cndb(source, output, *, version, compression=None):
                     ("spatial_position" in src[k] or "coordinates" in src[k])
                     for k in src if not frame_name(k))):
                 raise CNDBFormatError("Cannot repack mixed simple and nested trajectories.")
-        with h5py.File(staged, "x", track_order=True) as out:
+        with h5py.File(staged, "x", track_order=True, userblock_size=fast.SIZE if fast_start else None) as out:
             seen = set()
             skip = set(names) | {"_index"}
             if not names:
@@ -171,5 +174,7 @@ def repack_cndb(source, output, *, version, compression=None):
                 for key in a.ids:
                     if a.read(key).tobytes() != b.read(key).tobytes():
                         raise CNDBFormatError(f"Coordinate mismatch at {name}/{key}.")
+        if fast_start:
+            fast.seal(staged)
         os.link(staged, output)
     return output

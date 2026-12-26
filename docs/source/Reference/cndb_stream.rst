@@ -119,6 +119,28 @@ shape and float32 or float64 dtype. The file appears only on successful close:
 
    second = CndbTools.read_frame("example.cndb", 20)
 
+Fast start for immutable archives
+---------------------------------
+
+For an archive with regularly spaced frame IDs, try
+``CndbTools.repack("run.cndb", "fast.cndb", version="4.0", fast_start=True)``.
+The same option is available in ``CndbTools.writer``. It reserves a 16 KiB
+`HDF5 user block <https://docs.h5py.org/en/stable/high/file.html#user-block>`_
+at the start of the file. It stores a compact binary directory, **not** a
+second copy of the coordinates. A remote ``read_frame()`` reads the directory
+in its first 32 KiB request and then fetches the requested coordinates.
+These are two requests for a contiguous selection up to 64 MiB, excluding
+redirects. For multiple frames and annotations, ``load()`` and ``open()``
+still use the original HDF5 datasets.
+
+This option is experimental. The directory contains absolute offsets.
+Treat the file as immutable: if another tool edits, resizes or repacks it,
+regenerate the directory by repacking to a new file before sharing it.
+The length and checksum checks cover the directory and the first part of
+the HDF5 file, not all coordinates or annotations. Programs that expect an
+HDF5 signature at byte zero may not recognize the prefix. For irregular IDs,
+large directories, or older readers, omit ``fast_start``.
+
 Nested copies can include a small JSON list of trajectory names in the root
 attribute ``_cndb_trajectories``. It lets remote readers list chromosomes and
 replicas without opening every group. Files without this hint remain readable.

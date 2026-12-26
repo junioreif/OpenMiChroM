@@ -321,7 +321,7 @@ def _inspect_remote_embedded_hdf5(h5, stream, info):
 
 
 def _classify_sample(info: StructuralFileInfo, sample: bytes) -> None:
-    if sample.startswith(HDF5_SIGNATURE):
+    if sample.startswith((HDF5_SIGNATURE, b"CNDB4S\r\n")):
         info.detected_hdf5 = True
         if info.file_type == "unknown":
             info.file_type = "hdf5"

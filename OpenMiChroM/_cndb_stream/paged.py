@@ -85,6 +85,24 @@ def _detached_directory(url, stream, group, timeout):
         return ids, reader.bytes_read, reader.requests
 
 
+def contiguous_read(stream, offset, n, dtype, start, stop):
+    """Read the selected rows from an allocated, contiguous coordinate frame."""
+    begin, end, _ = slice(start, stop).indices(n)
+    width = dtype.itemsize * 3
+    if begin >= end:
+        return np.empty((0, 3), dtype=dtype)
+    start_byte, stop_byte = offset + begin*width, offset + end*width
+    if start_byte < 0 or stop_byte > stream.size:
+        raise CNDBFormatError("Coordinate range exceeds file length.")
+    result = np.empty((end - begin, 3), dtype=dtype)
+    view = memoryview(result).cast("B")
+    limit = 64 * 1024**2
+    for pos in range(start_byte, stop_byte, limit):
+        last = min(pos + limit, stop_byte)
+        view[pos-start_byte:last-start_byte] = stream.fetch(pos, last)
+    return result
+
+
 class PagedCNDB:
     index_cache_hit = False
 
@@ -98,7 +116,8 @@ class PagedCNDB:
         self.file = None
         try:
             if remote:
-                self.file = self.stack.enter_context(RangeFile(source, timeout))
+                self.file = (source if isinstance(source, RangeFile) else
+                             self.stack.enter_context(RangeFile(source, timeout)))
             h5 = self.stack.enter_context(h5py.File(self.file or source, "r"))
             self.format_metadata = format_info(h5)
             cube = packed(self.format_metadata)
@@ -205,23 +224,10 @@ class PagedCNDB:
         if self.file and (self.layout.direct or self.layout.cube is None):
             offset = ds.id.get_offset()
             if offset is not None and ds.chunks is None:
-                begin, end, _ = slice(start, stop).indices(self.n_beads)
-                width = ds.dtype.itemsize * 3
-                if begin >= end:
-                    return np.empty((0, 3), dtype=ds.dtype)
                 if self.layout.direct:
-                    offset += self.layout.rows[key] * self.n_beads * width
-                start_byte, stop_byte = offset + begin*width, offset + end*width
-                if start_byte < 0 or stop_byte > self.file.size:
-                    raise CNDBFormatError("Coordinate range exceeds file length.")
-                # Match RangeFile's upper bound even for exceptionally long chains.
-                result = np.empty((end - begin, 3), dtype=ds.dtype)
-                view = memoryview(result).cast("B")
-                limit = 64 * 1024**2
-                for pos in range(start_byte, stop_byte, limit):
-                    data = self.file.fetch(pos, min(pos + limit, stop_byte))
-                    view[pos-start_byte:pos-start_byte+len(data)] = data
-                    self.data_bytes_read += len(data)
+                    offset += self.layout.rows[key] * self.n_beads * ds.dtype.itemsize * 3
+                result = contiguous_read(self.file, offset, self.n_beads, ds.dtype, start, stop)
+                self.data_bytes_read += result.nbytes
                 return result
         before = self.bytes_read
         if self.layout.cube is None:
