@@ -12,6 +12,12 @@ The file represents a completed trajectory or collection, not a stream of
 writes to a growing file. Publish only after closing the writer. Never
 combine ranges from different revisions of an object.
 
+**Implementation and credits.** The native layout uses NumPy, zlib and
+HTTP byte ranges. It does not embed HDF5 or require a Zarr store. The HDF5
+streaming path draws on Jim Robinson's index convention and the pyfive
+project. See :doc:`/Developer/structural_file_io_credits` for the software,
+developers, ENCODE accessions and ARIES benchmark environment.
+
 Conventions
 ===========
 

@@ -1464,7 +1464,8 @@ class MiChroM:
             print(f'\nPotential energy per forceGroup:\n {self.getForces()}', file=f)
 
     def createReporters(self, statistics=True, traj=False, trajFormat="cndb", outputName=None, energyComponents=False,
-                         interval=1000, trajIndexed=True, trajMetadata=True, trajCoordinateDtype=None):
+                         interval=1000, trajIndexed=True, trajMetadata=True, trajCoordinateDtype=None,
+                         trajGenomicPositions=None):
         R"""
         Configures and attaches reporters to the simulation for data collection during simulation runs.
         This method sets up custom reporters for the OpenMM `Simulation` object to collect simulation statistics and/or save trajectory data at specified intervals. It supports saving energies per force group and various trajectory file formats.
@@ -1476,11 +1477,13 @@ class MiChroM:
             traj (bool, optional):
                 If `True`, attaches a reporter to save trajectory data during the simulation.
                 (Default: `False`)
-            file_name (str, optional):
+            outputName (str, optional):
                 The file name for saving trajectory data. If `None`, defaults to `self.name`.
                 (Default: `None`)
             trajFormat (str, optional):
-                The file format to save the trajectory data. Options are `'cndb'`, `'swb'`,`'ndb'`, `'pdb'`, `'gro'`, `'xyz'`.
+                Use `'cndb'` for HDF5 or `'cndb5'` for a native archive per
+                chain. Call `closeTrajectory()` after the last run to finalize
+                the files. Other options: `'swb'`, `'ndb'`, `'pdb'`, `'gro'`, `'xyz'`.
                 (Default: `'cndb'`)
             energyComponents (bool, optional):
                 If `True`, saves energy components per force group to a separate file named `'energyComponents.txt'` in the simulation folder.
@@ -1491,16 +1494,21 @@ class MiChroM:
                 (Default: `1000`)
             trajIndexed (bool, optional):
                 If `True`, new CNDB trajectory files include an embedded HDF5
-                object index for remote byte-range streaming.
+                object index for remote byte-range streaming. Native CNDB 5
+                always requires its directory.
                 (Default: `True`)
             trajMetadata (bool, optional):
                 If `True`, new CNDB trajectory files include a `/Header`
-                metadata group.
+                metadata group. Native CNDB 5 stores annotations, including
+                simulation time and step, in a trajectory page instead.
                 (Default: `True`)
             trajCoordinateDtype (str or numpy dtype, optional):
                 Optional dtype conversion for CNDB coordinates. If `None`,
                 OpenMM's position dtype is preserved.
                 (Default: `None`)
+            trajGenomicPositions (array, optional):
+                Integer genomic intervals of shape (beads, 2), in simulation
+                bead order. Available with `'cndb5'`. No resolution is assumed.
         """
         if outputName is None:
             outputName = self.name
@@ -1516,6 +1524,7 @@ class MiChroM:
                 indexed=trajIndexed,
                 metadata=trajMetadata,
                 coordinate_dtype=trajCoordinateDtype,
+                genomic_positions=trajGenomicPositions,
             )
             self.simulation.reporters.append(save_structure_reporter)
         if statistics:
@@ -1540,6 +1549,14 @@ class MiChroM:
                 self.simulation.reporters.append(simulation_reporter)
                 
 
+
+    def closeTrajectory(self):
+        """Finalize and detach structure reporters, leaving statistics and other reporters active."""
+        reporters = self.simulation.reporters
+        for reporter in list(reporters):
+            if isinstance(reporter, SaveStructure):
+                reporters.remove(reporter)
+                reporter.close()
 
     def run(self, nsteps, report=True, interval=10**4, totalSteps=None, checkSystem=False, blockSize=1000):
         R"""
@@ -2257,9 +2274,17 @@ class MiChroM:
                 - `'pdb'`: Protein Data Bank format.
                 - `'gro'`: GROMACS GRO format.
                 - `'ndb'`: Nucleome Data Bank format.
+                - `'cndb5'`: Native CNDB, one finalized .cndb file per chain.
                 (Default: `'gro'`)
         """
         
+        if mode == "cndb5":
+            prefix = (f"{self.name}_step{self.simulation.currentStep}" if fileName is None
+                      else os.path.splitext(fileName)[0])
+            with SaveStructure(prefix, 1, mode=mode, folder=self.folder,
+                               chains=self.chains, typeListLetter=self.type_list_letter) as reporter:
+                reporter.report(self.simulation, self.context.getState(getPositions=True))
+            return
         data = self.getPositions()
         
         if not hasattr(self, "type_list_letter"):

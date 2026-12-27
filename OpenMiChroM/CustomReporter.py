@@ -23,21 +23,22 @@ class SaveStructure(StateDataReporter):
     """
     Custom OpenMM reporter to save the 3D positions of beads during simulation.
 
-    This reporter supports multiple file formats: cndb, ndb, pdb, gro, xyz.
+    Use cndb for indexed HDF5 or cndb5 for a finalized native archive.
 
     Args:
         filePrefix (str): Prefix for the output files.
         reportInterval (int): The interval (in time steps) at which to report the data.
-        mode (str): The file format to save the data. Options are 'cndb', 'ndb', 'pdb', 'gro', 'xyz'.
+        mode (str): 'cndb', 'cndb5', 'swb', 'ndb', 'pdb', 'gro' or 'xyz'.
         folder (str, optional): Directory where the files will be saved. Defaults to current directory.
         chains (list of tuples): List of chains, where each chain is a tuple (start, end, isRing).
         typeListLetter (list): List of bead types corresponding to their letters.
         diffTypes (list, optional): List indicating different types for each bead. Defaults to None.
+        genomic_positions (array, optional): Integer (beads, 2) intervals for 'cndb5'.
     """
 
     def __init__(self, filePrefix, reportInterval, mode='cndb', folder='.',
                  chains=None, typeListLetter=None, diffTypes=None,
-                 indexed=True, metadata=True, coordinate_dtype=None):
+                 indexed=True, metadata=True, coordinate_dtype=None, genomic_positions=None):
         #super().__init__(reportInterval)
         # super(SaveStructure, self).__init__(filePrefix, reportInterval)
         self.filePrefix = filePrefix
@@ -56,9 +57,24 @@ class SaveStructure(StateDataReporter):
         self._frame_counts = []
         self._n_beads = []
         self._coordinate_dtypes = []
+        self._native = None
+
+        if genomic_positions is not None and self.mode != 'cndb5':
+            raise ValueError("genomic_positions requires mode='cndb5'.")
 
         # Ensure the output folder exists
         os.makedirs(self.folder, exist_ok=True)
+
+        if self.mode == 'cndb5':
+            from ._cndb_stream.simulation import simulation_files
+            if not self.indexed:
+                raise ValueError("CNDB 5 always contains its own directory; use indexed=True.")
+            native = simulation_files(
+                os.path.join(self.folder, self.filePrefix), self.chains, self.typeListLetter,
+                genomic_positions, self.reportInterval, self.coordinate_dtype, self.metadata,
+            )
+            self._append_native = native.__enter__()
+            self._native = native
 
         # Initialize storage if using 'cndb' mode
         if self.mode == 'swb':
@@ -110,13 +126,39 @@ class SaveStructure(StateDataReporter):
 
     def __del__(self):
         try:
-            self.close()
+            if getattr(self, '_native', None) is not None:
+                self._finish_native(GeneratorExit())
+            else:
+                self.close()
         except Exception:
             pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._native is not None and exc is not None:
+            self._finish_native(exc)
+        else:
+            self.close()
+
+    def _finish_native(self, error=None):
+        native, self._native = self._native, None
+        self._append_native = None
+        self._closed = True
+        if error is None and not self.step:
+            error = GeneratorExit()  # Never publish a zero-frame file.
+        if error is None:
+            native.__exit__(None, None, None)
+        else:
+            native.__exit__(type(error), error, error.__traceback__)
 
     def close(self):
         """Flush and close output files, finalizing CNDB metadata and indexes."""
 
+        if self._native is not None:
+            self._finish_native()
+            return
         if self._closed or not hasattr(self, 'storage'):
             return
 
@@ -161,6 +203,19 @@ class SaveStructure(StateDataReporter):
             simulation: The Simulation to generate a report for.
             state: The current State of the simulation.
         """
+        if self.mode == 'cndb5':
+            if self._closed:
+                raise ValueError("CNDB 5 reporter is closed.")
+            try:
+                data = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+                time = state.getTime().value_in_unit(unit.picosecond) if hasattr(state, 'getTime') else None
+                self._append_native(self.step, np.asarray(data), time, getattr(simulation, 'currentStep', None))
+            except BaseException as exc:
+                self._finish_native(exc)
+                raise
+            self.step += 1
+            return
+
         # Get positions as a NumPy array in nanometers
         data = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
 

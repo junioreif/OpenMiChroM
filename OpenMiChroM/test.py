@@ -70,17 +70,20 @@ def _simulation(root, platform, threads):
     _require(sim.context.getPlatform().getName() == platform, "Unexpected OpenMM platform")
     print("Actual OpenMM platform:", sim.context.getPlatform().getName())
     sim.createReporters(statistics=False, traj=True, outputName="check", interval=1)
+    sim.createReporters(statistics=False, traj=True, outputName="native", interval=1, trajFormat="cndb5")
     try:
         sim.run(3, report=False)
         state = sim.context.getState(getPositions=True, getEnergy=True)
         _require(np.isfinite(state.getPositions(asNumpy=True)._value).all(), "Nonfinite positions")
         _require(np.isfinite(state.getPotentialEnergy()._value), "Nonfinite potential energy")
     finally:
-        for reporter in sim.simulation.reporters:
-            if hasattr(reporter, "close"):
-                reporter.close()
+        sim.closeTrajectory()
     with CndbTools().load(root / "passive/check_0.cndb") as trajectory:
         _require(trajectory.xyz().shape == (3, 6, 3), "Reporter lost frames or beads")
+        with CndbTools.open(root / "passive/native_0.cndb") as native:
+            _require(native.format_version == "5.0" and native.types == trajectory.types,
+                     "Native reporter lost its format or bead types")
+            np.testing.assert_array_equal(native.xyz(), trajectory.xyz())
 
     active = _new_simulation(root / "active", platform, threads, active=True)
     active.loadStructure([[0, 0, 0], [1.3, 0, 0], [2.7, 0, 0]])

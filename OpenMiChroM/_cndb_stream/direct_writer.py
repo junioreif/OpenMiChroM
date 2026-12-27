@@ -74,7 +74,7 @@ class _Frames:
 
 @contextmanager
 def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=None, dtype=None,
-           fast_start=False, version="4.0"):
+           fast_start=False, version="4.0", _report=None, _buffer_limit=64 * 1024**2):
     """Write exactly n_frames via write(id, xyz), publishing on successful exit only.
 
     Use one float32 or float64 array of shape (len(types), 3) per frame.
@@ -117,7 +117,7 @@ def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=N
             from .binary import TileWriter
             from .archive import NATIVE, NATIVE_SIZE, write_directory
             from .metadata import group as new_group, write_tree
-            tiles = TileWriter(len(labels))
+            tiles = TileWriter(len(labels), buffer_limit=_buffer_limit, directory=directory)
             with tiles.buffer, staged.open("x+b") as stream:
                 stream.write(bytes(NATIVE_SIZE))
                 frames = _Frames(None, count, len(labels), dtype, tiles=tiles)
@@ -131,6 +131,8 @@ def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=N
                 tree["children"]["types"] = {"attrs": {}, "data": labels}
                 if genomic_positions is not None:
                     tree["children"]["genomic_position"] = {"attrs": {}, "data": positions}
+                if _report is not None:
+                    _report(tree, frames._row, frames._dtype)
                 write_tree(entry, stream, tree)
                 index = {"trajectories": {trajectory or "/": entry}}
                 write_tree(index, stream, new_group())

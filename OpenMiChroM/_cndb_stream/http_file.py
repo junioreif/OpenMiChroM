@@ -72,6 +72,7 @@ class RangeFile(io.RawIOBase):
     def fetch(self, start, stop):
         if not 0 <= start < stop or stop - start > 64 * 1024**2:
             raise RemoteAccessError("Invalid or oversized range.")
+        retried = False
         for _ in range(6):
             if self.request_limit is not None and self.requests >= self.request_limit:
                 raise RemoteAccessError("HTTP inspection request budget exhausted.")
@@ -84,10 +85,12 @@ class RangeFile(io.RawIOBase):
             if self.etag:
                 headers["If-Match"] = self.etag
             self.requests += 1
+            received_headers = False
             try:
                 target = parts._replace(scheme="", netloc="", fragment="").geturl() or "/"
                 self.connection.request("GET", target, headers=headers)
                 with self.connection.getresponse() as response:
+                    received_headers = True
                     if response.status in (301, 302, 303, 307, 308):
                         url = urljoin(self.url, response.getheader("Location", ""))
                         new = urlsplit(validate_http_url(url))
@@ -118,6 +121,15 @@ class RangeFile(io.RawIOBase):
                         raise RemoteAccessError("Incomplete CNDB range.")
                     self.bytes_read += len(data)
                     return data
+            except (ConnectionResetError, BrokenPipeError):
+                # The peer may retire an idle connection just before our GET
+                # (RemoteDisconnected is a ConnectionResetError). Retry once
+                # before any headers, preserving If-Match and the request cap.
+                self._disconnect()
+                if received_headers or retried:
+                    raise
+                retried = True
+                continue
             except BaseException:
                 self._disconnect()
                 raise

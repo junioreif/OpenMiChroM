@@ -62,12 +62,12 @@ def _crc(payload, row, tile):
 class TileWriter:
     """Bound padding caused by outliers without keeping an index per frame."""
 
-    def __init__(self, n):
+    def __init__(self, n, *, buffer_limit=64 * 1024**2, directory=None):
         self.width = _width(n)
         self.tiles = (n + self.width - 1) // self.width
         self.span = 1
         self.windows = []
-        self.buffer = SpooledTemporaryFile(max_size=64 * 1024**2)
+        self.buffer = SpooledTemporaryFile(max_size=buffer_limit, dir=directory)
         self.rows = 0
 
     def append(self, data):

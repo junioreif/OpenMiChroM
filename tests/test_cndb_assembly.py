@@ -244,7 +244,8 @@ def test_unknown_count_errors_and_cleanup(tmp_path):
     assert not (tmp_path / "missing").exists()
 
 
-def test_actual_reporter_chain_order(tmp_path):
+@pytest.mark.parametrize("mode", ["cndb", "cndb5"])
+def test_actual_reporter_chain_order(tmp_path, mode):
     pytest.importorskip("openmm")
     from OpenMiChroM.CustomReporter import SaveStructure
     from tests.test_indexed_cndb_writer import _FakeState
@@ -252,7 +253,7 @@ def test_actual_reporter_chain_order(tmp_path):
     order = [(n, copy) for n in range(1, 23) for copy in ("A", "B")] + ["X", "Y"]
     order.reverse()  # The physical chain order need not match the sorted catalog.
     xyz = np.arange(3*46*9, dtype="f4").reshape(46*9, 3)
-    reporter = SaveStructure(filePrefix="nucleus", reportInterval=1, mode="cndb", folder=str(tmp_path),
+    reporter = SaveStructure(filePrefix="nucleus", reportInterval=1, mode=mode, folder=str(tmp_path),
                              chains=[(9*i, 9*i + 8, False) for i in range(46)],
                              typeListLetter=np.array([b"A1"] * len(xyz)), indexed=True)
     try:

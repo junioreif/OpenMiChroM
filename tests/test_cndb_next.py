@@ -11,6 +11,50 @@ from OpenMiChroM._structural_io import detect_structural_file
 from tests.test_cndbtools_stream import _serve_directory
 
 
+@pytest.mark.parametrize("fault", ["once", "twice", "revision", "budget"])
+def test_range_retry_is_bounded_and_pins_revision(monkeypatch, fault):
+    from http.client import RemoteDisconnected
+    from io import BytesIO
+    from OpenMiChroM._cndb_stream import http_file
+    from OpenMiChroM._cndb_stream.exceptions import RemoteAccessError
+
+    sent = []
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+        def request(self, method, path, headers):
+            sent.append(headers)
+
+        def getresponse(self):
+            if len(sent) == 2 or (len(sent) == 3 and fault == "twice"):
+                raise RemoteDisconnected("Connection retired")
+            initial = len(sent) == 1
+            response = BytesIO(b"CNDB5\r\n\x1a" if initial else b"xyz")
+            response.status = 206
+            response.getheader = {
+                "Content-Range": "bytes 0-7/11" if initial else "bytes 8-10/11",
+                "ETag": '"changed"' if not initial and fault == "revision" else '"original"',
+            }.get
+            return response
+
+    monkeypatch.setattr(http_file, "HTTPConnection", Connection)
+    limit = 2 if fault == "budget" else 6
+    with RangeFile("http://example.org/sim", page_size=8, request_limit=limit) as handle:
+        if fault == "once":
+            assert handle.fetch(8, 11) == b"xyz" and handle.bytes_read == 11
+        else:
+            with pytest.raises(RemoteDisconnected if fault == "twice" else RemoteAccessError):
+                handle.fetch(8, 11)
+        assert handle.requests == len(sent) == min(limit, 3)
+        for headers in sent[1:]:
+            assert headers["If-Match"] == '"original"' and headers["Range"] == "bytes=8-10"
+
+
 def make_sample(path, nested=False, dtype="<f4"):
     xyz = np.arange(81, dtype=dtype).reshape(3, 9, 3)
     xyz[0, 1] = np.nan

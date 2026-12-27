@@ -51,6 +51,16 @@ selection, analysis, caching, and transfer statistics. The integration grew
 from the separate ``cndb-stream`` prototype; no separate prototype package is
 needed. Crediting the integration does not replace credit to the tools above.
 
+The native CNDB 5 prototype uses NumPy, Python's HTTP client, and
+`zlib <https://zlib.net/>`_ (Jean-loup Gailly and Mark Adler). The
+`VMD reader <https://github.com/contessoto/vmd-cndb-reader>`_ and the
+`ChimeraX and PyMOL plugins <https://github.com/contessoto/cndb-viewers>`_
+share a C reader using libcurl, zlib and Tcl, with HDF5 for older files.
+For the full-file benchmarks, conversion and serving ran on ARIES and
+the client ran on macOS. The originals were ENCODE
+`ENCFF161DID <https://www.encodeproject.org/files/ENCFF161DID/>`_ and
+`ENCFF837YND <https://www.encodeproject.org/files/ENCFF837YND/>`_.
+
 Converters and the wider software ecosystem
 --------------------------------------------
 

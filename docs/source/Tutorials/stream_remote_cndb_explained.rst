@@ -2,7 +2,9 @@ How Remote CNDB Streaming Works
 ===============================
 
 Streaming means reading part of an online file without downloading it all.
-This page explains how to do that with ``CndbTools.from_remote(...)``.
+Use ``CndbTools.open(source)`` for a path or a direct download URL. You do not
+need to tell it which version a file uses. The older
+``CndbTools.from_remote(...)`` call is also supported.
 For a runnable notebook, start with :doc:`stream_remote_cndb`; its short mode
 works offline. Implementation details are in
 :doc:`/Developer/structural_file_io_explained`.
@@ -98,6 +100,20 @@ response. A ``200 OK`` response often means the server ignored the byte range
 and may be sending the whole file. Rejecting that response prevents accidental
 large downloads.
 
+What changes in CNDB 5?
+-----------------------
+
+The ENCODE example above uses the original HDF5 file and an optional
+local index cache. Native CNDB 5 does not use this HDF5 cache. It keeps
+a small directory at the front of the file and reads independently
+compressed coordinate blocks. A collection may need an extra directory
+page. For just the XYZ array, use ``CndbTools.read_frame(source, frame_id)``.
+For types, genomic intervals and several frames, open one reader and reuse it.
+Both choices work with the original ENCODE layout and native archives.
+
+Try :doc:`write_indexed_cndb` to create both formats. The first frame ID
+in that example is 0, whereas the ENCODE example starts at 1.
+
 What the embedded index does
 ----------------------------
 
@@ -118,8 +134,9 @@ as:
    /replica1_chr1/spatial_position/1
 
 Without an embedded index or a compatible separate index, finding each dataset
-can require many remote requests. OpenMiChroM's streaming reader requires an
-index; it does not silently download the entire file as a fallback.
+can require many remote requests. The automatic reader can inspect
+unindexed HDF5 over HTTP ranges. It does not silently download the entire
+file as a fallback.
 
 How coordinate bytes are computed
 ---------------------------------

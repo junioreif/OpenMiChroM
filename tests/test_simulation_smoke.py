@@ -95,21 +95,38 @@ def test_cpu_simulation_reporting_and_structure_exports(tmp_path: Path):
         trajFormat="cndb",
         interval=1,
     )
+    intervals = np.arange(16, dtype=np.int64).reshape(8, 2) + 3000000000
+    simulation.createReporters(statistics=False, traj=True, outputName="native",
+                               trajFormat="cndb5", interval=1, trajGenomicPositions=intervals)
     simulation.run(nsteps=2, report=False, blockSize=1)
+    assert not (output / "native_0.cndb").exists()
+    simulation.saveStructure(fileName="one.cndb", mode="cndb5")
 
     for mode in ("ndb", "pdb", "gro", "xyz"):
         simulation.saveStructure(fileName="snapshot", mode=mode)
         assert (output / f"snapshot.{mode}").is_file()
 
-    for reporter in simulation.simulation.reporters:
-        close = getattr(reporter, "close", None)
-        if close is not None:
-            close()
+    simulation.closeTrajectory()
+    simulation.closeTrajectory()
+    simulation.run(nsteps=1, report=False)
 
     with CndbTools().load(output / "trajectory_0.cndb") as trajectory:
         assert trajectory.Nframes == 2
         assert trajectory.Nbeads == 8
         assert trajectory.xyz().shape == (2, 8, 3)
+        with CndbTools.open(output / "native_0.cndb") as native:
+            assert native.format_version == "5.0" and native.indexed
+            assert native.frame_ids == trajectory.frame_ids
+            assert native.types == trajectory.types
+            assert native.xyz().dtype == trajectory.xyz().dtype
+            np.testing.assert_array_equal(native.xyz(), trajectory.xyz())
+            np.testing.assert_array_equal(native.genomic_positions, intervals)
+            page = native.trajectory_annotations
+            assert page["attrs"]["coordinate_units"].item() == "nanometer"
+            np.testing.assert_array_equal(page["children"]["simulation_step"]["data"], [1, 2])
+            np.testing.assert_allclose(page["children"]["time"]["data"], [0.01, 0.02])
+        with CndbTools.open(output / "one_0.cndb") as snapshot:
+            np.testing.assert_array_equal(snapshot.xyz(), trajectory.xyz(frames=[1]))
 
     # Exercise the supported NDB auto-conversion against the actual current
     # simulation writer rather than only a hand-authored format fixture.

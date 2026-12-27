@@ -89,10 +89,12 @@ class ArchiveReader:
         self.index_lookup_s = perf_counter() - started
         self.data_bytes_read = 0
         self.types = self.genomic_positions = None
+        self.trajectory_annotations = None
         if annotations:
             if magic == NATIVE:
                 from .metadata import read_tree
                 tree = read_tree(self.entry, self.read)
+                self.trajectory_annotations = tree
                 arrays = {key: node["data"] for key, node in tree["children"].items()
                           if "data" in node}
                 self.types = arrays.get("types")

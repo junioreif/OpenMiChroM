@@ -28,6 +28,48 @@ are followed only to another valid HTTP(S) URL. Short responses, missing files,
 bad indexes, corrupt layouts, invalid frames, and unsupported versions raise
 specific exceptions from ``OpenMiChroM._cndb_stream``.
 
+Save a simulation as native CNDB 5
+===================================
+
+For an existing simulation, select the experimental writer once. Use a new
+output name for each run. After the last call to ``run``, close the trajectory:
+
+.. code-block:: python
+
+   sim.createReporters(traj=True, trajFormat="cndb5", outputName="run", interval=1000)
+   sim.run(nsteps=5000)
+   sim.closeTrajectory()
+
+The first chain is ``run_0.cndb`` in the simulation output folder. To save a
+single snapshot instead, use ``sim.saveStructure("snapshot", mode="cndb5")``.
+Only finalized files can be read. Existing files are not overwritten.
+To keep the indexed HDF5 layout, use the default ``trajFormat="cndb"``.
+
+.. code-block:: python
+
+   from pathlib import Path
+   from OpenMiChroM import CndbTools
+
+   with CndbTools.open(Path(sim.folder) / "run_0.cndb") as run:
+       print(run.format_version, run.frame_ids, run.types[:5])
+       xyz = run.xyz(frames=[run.frame_ids[0]])
+       print(xyz.shape)  # (1, beads in this chain, 3)
+
+Both reporters count saved frames from zero. The native reporter also
+records the OpenMM step and time (ps) separately from those IDs. For
+native files, ``run.trajectory_annotations`` holds the selected trajectory's
+typed ``attrs`` and ``children``, including ``children["time"]["data"]`` and
+``children["simulation_step"]["data"]`` when available. It is ``None`` for
+other layouts or if annotations were skipped. Use ``types`` and
+``genomic_positions`` across formats. To save known genomic intervals,
+pass ``trajGenomicPositions=intervals`` (one integer pair per simulation
+bead) to the native reporter. No genomic resolution is inferred.
+
+The reporter splits a 64 MiB coordinate buffer budget across all chains.
+Allow temporary disk space in the output folder for the compressed data
+and the finalized files. See :doc:`/Tutorials/write_indexed_cndb` for a
+short, self-contained example that checks both versions over HTTP.
+
 Opening large files
 ===================
 
@@ -305,7 +347,7 @@ To run a small round-trip and HTTP check without downloading example files:
 
 .. code-block:: console
 
-   $ python -m OpenMiChroM.test --only cndb --only stream
+   $ python -m OpenMiChroM.test --only simulation --only cndb --only stream
 
 For the binary layout, decoder steps and a worked HTTP byte-range example,
 see :doc:`cndb_archive_layout`.

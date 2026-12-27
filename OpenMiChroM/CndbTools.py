@@ -311,6 +311,7 @@ class cndbTools:
         self.closed = False
         self.genomic_positions = None
         self.types = []
+        self.trajectory_annotations = None
         self._reset_selection_stats()
 
     def _reset_selection_stats(self):
@@ -393,6 +394,7 @@ class cndbTools:
         self.trajectories = backend.trajectories
         self.current_trajectory = backend.current_trajectory
         self.genomic_positions = backend.genomic_positions
+        self.trajectory_annotations = getattr(getattr(backend, "traj", None), "trajectory_annotations", None)
         self._set_format_metadata(getattr(backend, "format_metadata", {}))
         self.indexed = getattr(getattr(backend, "traj", None), "indexed",
                                is_remote or (isinstance(backend, _CNDBLocalIndexedBackend) and self.indexed))
@@ -613,6 +615,7 @@ class cndbTools:
         self._set_format_metadata(validate_format_metadata(metadata, source=str(path)))
 
         self._set_types(self.cndb["types"])
+        self.trajectory_annotations = None
         self.genomic_positions = None
         for key in ("_ndb_genomic_intervals", "genomic_position"):
             if key in self.cndb:
