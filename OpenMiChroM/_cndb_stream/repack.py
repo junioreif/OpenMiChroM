@@ -136,10 +136,10 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
     from . import fast_start as fast
     if fast_start and version != "4.0":
         raise ValueError("Fast start is available only for CNDB 4.0.")
-    if version not in ("2.1", "3.0", "4.0", "4.1", "5.0"):
-        raise ValueError("Choose version='2.1', '3.0', '4.0', '4.1' or '5.0'.")
-    if version in ("4.1", "5.0") and compression is not None and not compression:
-        raise ValueError("CNDB 4.1 and 5.0 use built-in lossless compression.")
+    if version not in ("2.1", "3.0", "4.0", "4.1", "5.0", "5.1"):
+        raise ValueError("Choose version='2.1', '3.0', '4.0', '4.1', '5.0' or '5.1'.")
+    if version in ("4.1", "5.0", "5.1") and compression is not None and not compression:
+        raise ValueError("CNDB 4.1 and 5.x use built-in lossless compression.")
     if version == "4.0" and compression:
         raise ValueError("CNDB 4.0 requires uncompressed contiguous coordinates.")
     if compression is None:
@@ -147,9 +147,9 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
     output = Path(output)
     if os.path.lexists(output):
         raise FileExistsError(output)
-    from .archive import NATIVE
+    from .archive import NATIVES
     with Path(source).open("rb") as probe:
-        if probe.read(8) == NATIVE:
+        if probe.read(8) in NATIVES:
             if version != "4.0":
                 raise ValueError("Use version='4.0' to restore a native archive to HDF5 first.")
             return _restore_binary(source, output, fast_start)
@@ -157,8 +157,8 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
         staged = Path(directory) / "staged.cndb"
         names, old, reserved = _source_layout(src)
         groups = names or ["/"]
-        if version == "5.0":
-            _write_binary(src, staged, names, old, reserved)
+        if version in ("5.0", "5.1"):
+            _write_binary(src, staged, names, old, reserved, version)
             _check_archive(src, staged, groups, old)
             os.link(staged, output)
             return output
@@ -297,17 +297,17 @@ def _binary_parts(layout, root, reserved, seen):
     return prefix, numbers, tree
 
 
-def _encode_series(layout, stream, numbers, prefix):
+def _encode_series(layout, stream, numbers, prefix, *, adaptive=False):
     from .binary import TileWriter
-    tiles = TileWriter(layout.n)
+    tiles = TileWriter(layout.n, adaptive=adaptive)
     with tiles.buffer:
         for frame in _frames(layout):
             tiles.append(frame)
         return tiles.finish(stream, numbers, prefix, layout.n, layout.dtype)
 
 
-def _write_binary(src, path, names, old, reserved):
-    from .archive import NATIVE, NATIVE_SIZE, write_directory
+def _write_binary(src, path, names, old, reserved, version):
+    from .archive import ADAPTIVE, NATIVE, NATIVE_SIZE, write_directory
     from .metadata import group, write_tree
     catalog = {"trajectories": {}}
     seen = set()
@@ -317,7 +317,7 @@ def _write_binary(src, path, names, old, reserved):
         for name in names or ["/"]:
             layout = Layout(src[name], old)
             prefix, numbers, tree = _binary_parts(layout, root, reserved, seen)
-            entry = _encode_series(layout, stream, numbers, prefix)
+            entry = _encode_series(layout, stream, numbers, prefix, adaptive=version == "5.1")
             write_tree(entry, stream, tree)
             catalog["trajectories"][name] = entry
         for key in ("format", "format_version", "_cndb_trajectories"):
@@ -326,10 +326,10 @@ def _write_binary(src, path, names, old, reserved):
             attrs = root["children"]["Header"]["attrs"]
             for key in ("index_compressed_nbytes", "index_object_count"):
                 attrs.pop(key, None)
-            attrs.update(format_version="5.0", indexed=True, frame_layout="tiled",
+            attrs.update(format_version=version, indexed=True, frame_layout="tiled",
                          index_format="cndb-native", index_dataset="")
         write_tree(catalog, stream, root)
-        write_directory(stream, NATIVE, catalog)
+        write_directory(stream, ADAPTIVE if version == "5.1" else NATIVE, catalog)
 
 
 def _restore_tree(tree, dest):

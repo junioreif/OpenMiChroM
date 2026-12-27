@@ -11,7 +11,7 @@ from time import perf_counter
 import numpy as np
 
 from .access import ArchiveReader, archive_path
-from .archive import NATIVE, NATIVE_SIZE, Series, read_directory, write_directory
+from .archive import ADAPTIVE, NATIVE, NATIVES, NATIVE_SIZE, Series, read_directory, write_directory
 from .binary import BinarySeries
 from .exceptions import CNDBFormatError
 from .http_file import RangeFile
@@ -145,7 +145,7 @@ def catalog(source, remote, timeout):
     with stream:
         size = stream.size if remote else os.fstat(stream.fileno()).st_size
         page = stream.pages[0] if remote else stream.read(NATIVE_SIZE)
-        if not page.startswith(NATIVE):
+        if not page.startswith(NATIVES):
             raise CNDBFormatError("catalog requires a native CNDB 5 archive.")
 
         def read(offset, length):
@@ -232,7 +232,7 @@ class _Track:
 
 @contextmanager
 def _open(path, selected):
-    if archive_path(path, (NATIVE,)):
+    if archive_path(path, NATIVES):
         with path.open("rb") as handle:
             view = ArchiveReader(handle, False, selected, None, False, perf_counter(), inspect_only=True)
             _stored_identity(view.current_trajectory or "/", view.entry)
@@ -353,7 +353,8 @@ def _assemble(plan, output, synchronized):
                         or before.st_mtime_ns != after.st_mtime_ns):
                     raise CNDBFormatError(f"Source changed during assembly: {path.name}.")
             write_tree(directory, stream, root)
-            write_directory(stream, NATIVE, directory)
+            adaptive = any("codec" in e for e in directory["trajectories"].values())
+            write_directory(stream, ADAPTIVE if adaptive else NATIVE, directory)
         os.link(staged, output)
     return output
 

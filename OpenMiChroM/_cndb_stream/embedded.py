@@ -194,7 +194,7 @@ class EmbeddedIndexProvider:
         index_cache_path: str | Path | None = None,
         use_index_cache: bool = True,
     ) -> None:
-        from .archive import HYBRID, NATIVE
+        from .archive import ARCHIVES
         from .fast_start import MAGIC
 
         raw_file = StrictRangeFile(h5_url, timeout=timeout)
@@ -209,7 +209,7 @@ class EmbeddedIndexProvider:
         # may have been repacked. pyfive reuses this buffer for classic files.
         signature = self._range_file.read(8)
         self._range_file.seek(0)
-        if signature in (MAGIC, HYBRID, NATIVE):
+        if signature in (MAGIC, *ARCHIVES):
             self._range_file.close()
             raise MissingEmbeddedIndex(
                 "This CNDB uses its own directory. Use auto or paged access.",

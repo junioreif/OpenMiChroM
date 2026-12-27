@@ -17,7 +17,29 @@ from tests.test_cndb_next import make_sample
 from tests.test_cndbtools_stream import _RangeRequestHandler, _serve_directory
 
 
-@pytest.mark.parametrize("version", ["2.1", "3.0", "4.0", "4.1", "5.0"])
+def test_adaptive_signature_and_failed_transcode_leave_no_output(tmp_path):
+    trial = tmp_path / "trial"
+    data = np.arange(249, dtype="<f4").reshape(83, 3)
+    data[1::3] = np.nan
+    with CndbTools.writer(trial, version="5.1", types=["B1"] * len(data)) as out:
+        out.write(3, data)
+    blob = trial.read_bytes()
+    assert blob.startswith(archive.ADAPTIVE)
+    assert CndbTools.read_frame(trial, 3).tobytes() == data.tobytes()
+    with pytest.raises(FileExistsError):
+        CndbTools.repack(trial, trial, version="5.0")
+    assert trial.read_bytes() == blob
+    with pytest.raises(CNDBFormatError, match="signature"):
+        archive.read_directory(archive.NATIVE + blob[8:archive.NATIVE_SIZE], len(blob))
+    _, directory = archive.read_directory(blob[:archive.NATIVE_SIZE], len(blob))
+    offset = directory["trajectories"]["/"]["offset"] + 8
+    trial.write_bytes(blob[:offset] + bytes([blob[offset] ^ 1]) + blob[offset + 1:])
+    with pytest.raises(CNDBFormatError, match="checksum"):
+        CndbTools.repack(trial, tmp_path / "broken", version="5.0")
+    assert not (tmp_path / "broken").exists()
+
+
+@pytest.mark.parametrize("version", ["2.1", "3.0", "4.0", "4.1", "5.0", "5.1"])
 def test_legacy_cache_hint_does_not_force_object_map(tmp_path, version, monkeypatch):
     path = tmp_path / "file"
     cache = tmp_path / "old.index.json.gz"
@@ -58,7 +80,7 @@ def test_legacy_cache_hint_does_not_force_object_map(tmp_path, version, monkeypa
         assert cache.read_bytes() == b"unrelated legacy cache"
 
 
-@pytest.mark.parametrize("version", ["4.1", "5.0"])
+@pytest.mark.parametrize("version", ["4.1", "5.0", "5.1"])
 @pytest.mark.parametrize("nested", [True, False])
 def test_legacy_sparse_ids_without_precision_loss(tmp_path, version, nested):
     path = tmp_path / "source.cndb"
@@ -94,7 +116,7 @@ def test_legacy_sparse_ids_without_precision_loss(tmp_path, version, nested):
                 CndbTools.read_frame(source, 1, trajectory=name)
 
 
-@pytest.mark.parametrize("version", ["4.1", "5.0"])
+@pytest.mark.parametrize("version", ["4.1", "5.0", "5.1"])
 @pytest.mark.parametrize("irregular", [True, False])
 def test_traffic_and_corruption(tmp_path, version, irregular, monkeypatch):
     rng = np.random.default_rng(4145)
@@ -133,7 +155,7 @@ def test_traffic_and_corruption(tmp_path, version, irregular, monkeypatch):
                 actual = reader.xyz(frames=[key], beadSelection=range(20, 120))
                 assert actual.tobytes() == frame[20:120].tobytes()
                 assert len(observed) == before + 1
-                if version == "5.0":
+                if version in ("5.0", "5.1"):
                     assert observed[-1][1] < full_size // 2
             assert not reader.stream_index_cache_hit
             assert reader.stream_metadata_bytes_read == 0
@@ -185,7 +207,7 @@ with CndbTools().load('a') as reader:
     subprocess.run([sys.executable, "-B", "-c", script], check=True, cwd=tmp_path, env=env)
 
 
-@pytest.mark.parametrize("version", ["4.1", "5.0"])
+@pytest.mark.parametrize("version", ["4.1", "5.0", "5.1"])
 def test_atomic_failures_and_header_damage(tmp_path, version):
     dest = tmp_path / "new.cndb"
     options = dict(types=["B1"], n_frames=2, version=version)
@@ -218,7 +240,9 @@ def test_binary_returns_to_hdf5_with_scientific_metadata(tmp_path, nested):
         h5["extra"] = np.asarray([0., -0., np.nan], dtype=">f8")
         h5["extra"].attrs["units"] = "nm"
     native = CndbTools.repack(src, tmp_path / "b", version="5.0")
-    restored = CndbTools.repack(native, tmp_path / "c", version="4.0")
+    trial = CndbTools.repack(native, tmp_path / "adaptive", version="5.1")
+    compatible = CndbTools.repack(trial, tmp_path / "back", version="5.0")
+    restored = CndbTools.repack(compatible, tmp_path / "c", version="4.0")
     with h5py.File(src) as old, h5py.File(restored) as h5:
         assert h5.attrs["format_version"] == "4.0"
         for key in ("author", "title", "model_numbers"):
@@ -234,7 +258,7 @@ def test_binary_returns_to_hdf5_with_scientific_metadata(tmp_path, nested):
         assert reader.frame_ids == (["t_0", "t_4", "t_123"] if nested else ["0", "4", "123"])
 
 
-@pytest.mark.parametrize("version", ["4.1", "5.0"])
+@pytest.mark.parametrize("version", ["4.1", "5.0", "5.1"])
 def test_annotation_preserving_exports_and_small_subset(tmp_path, version):
     from tests.test_converters import _write_ndb
     initial = tmp_path / "input.ndb"
@@ -255,7 +279,7 @@ def test_annotation_preserving_exports_and_small_subset(tmp_path, version):
     assert not (tmp_path / "over.cndb").exists()
 
 
-@pytest.mark.parametrize("version,requests", [("4.1", 1), ("5.0", 2)])
+@pytest.mark.parametrize("version,requests", [("4.1", 1), ("5.0", 2), ("5.1", 2)])
 def test_sparse_reads_fetch_a_block_once_and_count_encoded_bytes(tmp_path, version, requests):
     data = np.arange(4980*3, dtype="<f4").reshape(-1, 3)
     path = tmp_path / "compressed.cndb"

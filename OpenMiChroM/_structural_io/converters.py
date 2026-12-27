@@ -149,8 +149,8 @@ def convert_structure_file(
     _check_memory_bytes(0, max_memory_mb=max_memory_mb, allow_large=allow_large)
     selection = dict(frames=frames, start=start, stop=stop, max_frames=max_frames)
     from OpenMiChroM._cndb_stream.access import archive_path
-    from OpenMiChroM._cndb_stream.archive import NATIVE
-    if resolved_input == "cndb" and archive_path(input_path, (NATIVE,)):
+    from OpenMiChroM._cndb_stream.archive import NATIVES
+    if resolved_input == "cndb" and archive_path(input_path, NATIVES):
         trajectory_data, _ = _read_binary(
             input_path, trajectory=trajectory, **selection,
             max_memory_mb=max_memory_mb, allow_large=allow_large,

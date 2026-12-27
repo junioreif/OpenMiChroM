@@ -1,4 +1,4 @@
-"""Native CNDB 5.0 coordinate blocks. No HDF5 or external codec required."""
+"""Native CNDB 5.x coordinate blocks. No HDF5 or external codec required."""
 from bisect import bisect_right
 import struct
 from tempfile import SpooledTemporaryFile
@@ -63,8 +63,14 @@ def _crc(payload, row, tile):
 class TileWriter:
     """Bound padding caused by outliers without keeping an index per frame."""
 
-    def __init__(self, n, *, buffer_limit=64 * 1024**2, directory=None):
+    def __init__(self, n, *, buffer_limit=64 * 1024**2, directory=None, adaptive=False):
         self.width = _width(n)
+        self.adaptive = adaptive
+        if adaptive:
+            from .adaptive import encode
+            self.encode = encode
+        else:
+            self.encode = _encode
         self.tiles = (n + self.width - 1) // self.width
         self.span = 1
         self.windows = []
@@ -82,7 +88,7 @@ class TileWriter:
             self.windows.append([0] * self.tiles)
         sizes = self.windows[-1]
         for i, begin in enumerate(range(0, len(data), self.width)):
-            payload = _encode(data[begin:begin + self.width])
+            payload = self.encode(data[begin:begin + self.width])
             sizes[i] = max(sizes[i], len(payload) + _BLOCK.size)
             self.buffer.write(_BLOCK.pack(len(payload), _crc(payload, self.rows, i)))
             self.buffer.write(payload)
@@ -108,6 +114,8 @@ class TileWriter:
 
     def finish(self, output, values, prefix, n, dtype):
         entry = describe(values, prefix, n, dtype)
+        if self.adaptive:
+            entry["codec"] = "adaptive"
         if self.rows != entry["count"]:
             raise CNDBFormatError("Frame count mismatch.")
         if not entry["step"]:
@@ -144,6 +152,14 @@ class BinarySeries(Series):
 
     def __init__(self, entry, read, size):
         super().__init__(entry)
+        self.adaptive = "codec" in entry
+        if self.adaptive:
+            if entry["codec"] != "adaptive":
+                raise CNDBFormatError("Unsupported CNDB tile codec.")
+            from .adaptive import decode
+            self.decode = decode
+        else:
+            self.decode = _decode
         self.read = read
         self.width = _width(self.n)
         if ("slots" in entry) == ("segments" in entry):
@@ -249,10 +265,12 @@ class BinarySeries(Series):
                 raise CNDBFormatError("Binary coordinate checksum mismatch.")
             left = tile * self.width
             n = min(self.width, self.n - left)
-            if check_only:
+            if check_only and not self.adaptive:
                 if not (self.dtype.itemsize - 2) * n * 3 < length <= self.dtype.itemsize * n * 3:
                     raise CNDBFormatError("Invalid binary tile size.")
                 continue
             a, b = max(begin, left), min(end, left + n)
-            result[a - begin:b - begin] = _decode(data, n, self.dtype)[a - left:b - left]
+            decoded = self.decode(data, n, self.dtype)
+            if not check_only:
+                result[a - begin:b - begin] = decoded[a - left:b - left]
         return result

@@ -54,7 +54,7 @@ def test_diploid_nuclei_and_independent_clocks(tmp_path):
     assert C.read_frame(extracted, 2).tobytes() == x.tobytes()
 
 
-@pytest.mark.parametrize("version", ["1.0", "2.1", "3.0", "4.0", "4.1", "5.0"])
+@pytest.mark.parametrize("version", ["1.0", "2.1", "3.0", "4.0", "4.1", "5.0", "5.1"])
 def test_mixed_sources_headers_and_restore(tmp_path, version):
     src = tmp_path / "legacy"
     data = make_sample(src, nested=True, dtype=">f8")
@@ -147,13 +147,14 @@ def test_native_assembly_verifies_without_recompression(tmp_path, monkeypatch):
     assert not (tmp_path / "bad").exists()
 
 
-def test_segmented_unknown_count_and_remote_boundaries(tmp_path):
+@pytest.mark.parametrize("version", ["5.0", "5.1"])
+def test_segmented_unknown_count_and_remote_boundaries(tmp_path, version):
     rng = np.random.default_rng(915)
     path = tmp_path / "varying"
     xyz = np.zeros((130, 4980, 3), dtype="<f4")
     xyz[65] = rng.normal(size=(4980, 3))
     xyz[72:79] = rng.normal(size=(7, 4980, 3))
-    with C.writer(path, types=["A1"]*4980, version="5.0") as out:
+    with C.writer(path, types=["A1"]*4980, version=version) as out:
         for i, data in enumerate(xyz):
             out.write(2*i, data)
         assert not path.exists()
@@ -228,6 +229,12 @@ c.combine({1:"test_{index}"}, "all", chromosomes=[("chr1","A"),("chr1","B")])
 assert len(c.catalog("all")) == 2
 c.extract("all", "one", trajectory="replica1_chr1_copyB")
 assert np.all(c.read_frame("one", 44) == 1)
+c.repack("all", "trial", version="5.1")
+assert c.catalog("trial") == c.catalog("all")
+c.repack("trial", "back", version="5.0")
+assert c.catalog("back") == c.catalog("all")
+for path in ("trial", "back"):
+    assert np.all(c.read_frame(path, 44, trajectory="replica1_chr1_copyB") == 1)
 """
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
     subprocess.run([sys.executable, "-B", "-c", code], check=True, cwd=tmp_path, env=env)

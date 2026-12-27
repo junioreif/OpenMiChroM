@@ -1,4 +1,4 @@
-"""Bounded, self-contained directories for immutable CNDB 4.1 and 5.0 files.
+"""Bounded, self-contained directories for immutable CNDB 4.1 and native 5.x files.
 
 All addresses are absolute byte positions. The directory is readable with
 one HTTP range, before deciding whether the file needs an HDF5 reader.
@@ -18,6 +18,9 @@ HYBRID = b"CNDB41\r\n"
 NATIVE = b"CNDB5\r\n\x1a"
 HDF = b"\x89HDF\r\n\x1a\n"
 SIZE = 16384
+ADAPTIVE = b"CNDB51\r\n"
+NATIVES = (NATIVE, ADAPTIVE)
+ARCHIVES = (HYBRID, *NATIVES)
 NATIVE_SIZE = 2 * SIZE
 HEADER = struct.Struct("<8sQII")
 MAX_FRAME = 64 * 1024**2
@@ -142,12 +145,14 @@ class _Entries(Mapping):
 
 
 def write_directory(stream, magic, catalog):
-    raw = _json_bytes(catalog, MAX_PAGE if magic == NATIVE else MAX_CATALOG)
+    if magic == ADAPTIVE:
+        catalog = dict(catalog, version="5.1")
+    raw = _json_bytes(catalog, MAX_PAGE if magic in NATIVES else MAX_CATALOG)
     payload = zlib.compress(raw, 6)
-    if magic == NATIVE and (len(payload) + HEADER.size > NATIVE_SIZE or len(raw) > MAX_CATALOG):
+    if magic in NATIVES and (len(payload) + HEADER.size > NATIVE_SIZE or len(raw) > MAX_CATALOG):
         catalog = _paged_directory(stream, catalog)
         payload = pack(catalog, MAX_CATALOG)
-    reserved = NATIVE_SIZE if magic == NATIVE else SIZE
+    reserved = NATIVE_SIZE if magic in NATIVES else SIZE
     if len(payload) + HEADER.size > reserved:
         raise ValueError("Too many trajectories for the reserved CNDB directory.")
     size = stream.seek(0, 2)
@@ -174,8 +179,8 @@ def read_directory(page, size, read=None):
     if len(page) < SIZE:
         raise CNDBFormatError("Truncated CNDB header.")
     magic, recorded, count, crc = HEADER.unpack_from(page)
-    reserved = NATIVE_SIZE if magic == NATIVE else SIZE
-    if (magic not in (HYBRID, NATIVE) or recorded != size or len(page) < reserved
+    reserved = NATIVE_SIZE if magic in NATIVES else SIZE
+    if (magic not in ARCHIVES or recorded != size or len(page) < reserved
             or not 0 < count <= reserved - HEADER.size):
         raise CNDBFormatError("Invalid CNDB header or file length.")
     root = page[SIZE:2 * SIZE] if magic == HYBRID else b""
@@ -187,6 +192,9 @@ def read_directory(page, size, read=None):
     if page[HEADER.size + count:reserved].strip(b"\0"):
         raise CNDBFormatError("Unexpected data in reserved directory padding.")
     catalog = unpack(payload, MAX_CATALOG)
+    if (magic == ADAPTIVE and catalog.get("version") != "5.1"
+            or magic != ADAPTIVE and "version" in catalog):
+        raise CNDBFormatError("CNDB signature and directory version disagree.")
     entries = catalog.get("trajectories")
     if not isinstance(entries, dict) or not entries:
         raise CNDBFormatError("Missing trajectories.")
@@ -196,7 +204,7 @@ def read_directory(page, size, read=None):
         if name in ("", ".", "..") or "/" in name or "\0" in name:
             raise CNDBFormatError("Invalid trajectory name.")
     if "pages" in catalog:
-        if magic != NATIVE:
+        if magic not in NATIVES:
             raise CNDBFormatError("Only CNDB 5 supports descriptor pages.")
         if read is not None:
             catalog["trajectories"] = _Entries(entries, catalog["pages"], size, read)

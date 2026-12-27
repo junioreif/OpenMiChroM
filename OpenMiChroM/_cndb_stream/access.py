@@ -5,12 +5,12 @@ from time import perf_counter
 
 import numpy as np
 
-from .archive import HYBRID, NATIVE, MAX_PAGE, NATIVE_SIZE, SIZE, check_span, read_directory
+from .archive import ADAPTIVE, ARCHIVES, NATIVES, MAX_PAGE, NATIVE_SIZE, SIZE, check_span, read_directory
 from .exceptions import CNDBFormatError
 from .http_file import RangeFile
 
 
-def archive_path(path, signatures=(HYBRID, NATIVE)):
+def archive_path(path, signatures=ARCHIVES):
     with Path(path).open("rb") as handle:
         return handle.read(8) in signatures
 
@@ -27,7 +27,7 @@ def open_paged(source, *, remote, trajectory=None, timeout=30, frames=None,
         else:
             handle = stack.enter_context(Path(source).open("rb"))
             signature = handle.read(8)
-        if signature in (HYBRID, NATIVE):
+        if signature in ARCHIVES:
             if directory_url is not None:
                 raise ValueError("This archive already contains its directory.")
             reader = ArchiveReader(handle, remote, trajectory, frames, annotations, started)
@@ -61,7 +61,7 @@ class ArchiveReader:
             handle.seek(0)
             page = handle.read(2 * SIZE)
         magic, self.catalog = read_directory(page, self.size, self.read)
-        self.minimum = NATIVE_SIZE if magic == NATIVE else SIZE
+        self.minimum = NATIVE_SIZE if magic in NATIVES else SIZE
         entries = self.catalog["trajectories"]
         self.trajectories = [] if "/" in entries else list(entries)
         if trajectory is None and len(entries) == 1:
@@ -70,14 +70,17 @@ class ArchiveReader:
             raise ValueError("Specify a trajectory present in this CNDB file.")
         self.current_trajectory = trajectory if self.trajectories else None
         self.entry = entries[trajectory]
-        if magic == NATIVE:
+        if magic in NATIVES:
             from .binary import BinarySeries
+            if magic != ADAPTIVE and "codec" in self.entry:
+                raise CNDBFormatError("CNDB 5.0 does not support adaptive tiles.")
             self.series = BinarySeries(self.entry, self.read, self.size)
         else:
             from .hybrid import HybridSeries
             self.series = HybridSeries(self.entry, self.read, self.size)
+        version = self.catalog.get("version", "5.0") if magic in NATIVES else "4.1"
         self.format_metadata = {"cndb_format": "cndb", "cndb_format_status": "supported",
-                                "cndb_format_version": "5.0" if magic == NATIVE else "4.1"}
+                                "cndb_format_version": version}
         if isinstance(frames, (int, str, np.integer)):
             frames = [frames]
         self.frame_ids = [] if inspect_only else self.series.keys(frames)
@@ -91,7 +94,7 @@ class ArchiveReader:
         self.types = self.genomic_positions = None
         self.trajectory_annotations = None
         if annotations:
-            if magic == NATIVE:
+            if magic in NATIVES:
                 from .metadata import read_tree
                 tree = read_tree(self.entry, self.read)
                 self.trajectory_annotations = tree

@@ -80,14 +80,14 @@ def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=N
     Use one float32 or float64 array of shape (len(types), 3) per frame.
     The first frame determines the dtype unless an exact dtype is specified.
     """
-    if version not in ("4.0", "4.1", "5.0"):
-        raise ValueError("Choose version='4.0', '4.1' or '5.0'.")
+    if version not in ("4.0", "4.1", "5.0", "5.1"):
+        raise ValueError("Choose version='4.0', '4.1', '5.0' or '5.1'.")
     if fast_start and version != "4.0":
         raise ValueError("fast_start is only for CNDB 4.0.")
     output = Path(output)
     if os.path.lexists(output):
         raise FileExistsError(output)
-    if n_frames is None and version != "5.0":
+    if n_frames is None and version not in ("5.0", "5.1"):
         raise TypeError("n_frames is required for HDF5 writers.")
     count = None if n_frames is None else _integer(n_frames)
     if count is not None and not 1 <= count <= 10_000_000:
@@ -113,11 +113,12 @@ def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=N
             raise ValueError("Trajectory name is too long.")
     with TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory:
         staged = Path(directory) / "trajectory.cndb"
-        if version == "5.0":
+        if version in ("5.0", "5.1"):
             from .binary import TileWriter
-            from .archive import NATIVE, NATIVE_SIZE, write_directory
+            from .archive import ADAPTIVE, NATIVE, NATIVE_SIZE, write_directory
             from .metadata import group as new_group, write_tree
-            tiles = TileWriter(len(labels), buffer_limit=_buffer_limit, directory=directory)
+            tiles = TileWriter(len(labels), buffer_limit=_buffer_limit, directory=directory,
+                               adaptive=version == "5.1")
             with tiles.buffer, staged.open("x+b") as stream:
                 stream.write(bytes(NATIVE_SIZE))
                 frames = _Frames(None, count, len(labels), dtype, tiles=tiles)
@@ -136,7 +137,7 @@ def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=N
                 write_tree(entry, stream, tree)
                 index = {"trajectories": {trajectory or "/": entry}}
                 write_tree(index, stream, new_group())
-                write_directory(stream, NATIVE, index)
+                write_directory(stream, ADAPTIVE if version == "5.1" else NATIVE, index)
             os.link(staged, output)
             return
         import h5py

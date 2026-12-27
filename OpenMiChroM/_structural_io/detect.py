@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
-from OpenMiChroM._cndb_stream.archive import HYBRID, NATIVE, SIZE, read_directory
+from OpenMiChroM._cndb_stream.archive import ARCHIVES, HYBRID, SIZE, read_directory
 from OpenMiChroM._cndb_stream.filters import hdf5_filter_pipeline_supported
 from OpenMiChroM._cndb_stream.utils import sort_trajectory_names
 
@@ -56,7 +56,7 @@ def _detect_local(path: Path, *, sample_size: int) -> StructuralFileInfo:
 
     sample = _read_local_sample(path, sample_size)
     info.file_type = _file_type_from_extension(str(path))
-    if sample.startswith((NATIVE, HYBRID)):
+    if sample.startswith(ARCHIVES):
         with path.open("rb") as handle:
             _inspect_archive(info, handle, handle.read(2 * SIZE))
         return info
@@ -90,7 +90,7 @@ def _detect_remote(
 
     _remote_head(url, info, timeout=timeout, context=context)
     sample = _remote_range_probe(url, info, timeout=timeout, sample_size=sample_size, context=context)
-    if sample.startswith((NATIVE, HYBRID)):
+    if sample.startswith(ARCHIVES):
         from OpenMiChroM._cndb_stream.http_file import RangeFile
         info.file_type = "cndb"
         if info.range_supported:
@@ -219,6 +219,8 @@ def _inspect_archive(info, handle, page):
     info.bead_count, info.frame_count = reader.n_beads, reader.series.count
     info.dtype = reader.series.dtype.name
     info.compression = "gzip" if magic == HYBRID else "delta-zlib"
+    if reader.entry.get("codec") == "adaptive":
+        info.compression = "adaptive"
     info.has_embedded_index = True
     info.direct_streaming_supported = True
     if magic == HYBRID:

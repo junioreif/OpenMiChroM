@@ -558,8 +558,8 @@ def _parse_cndb(
     sigma: float,
 ) -> TrajectoryData:
     from OpenMiChroM._cndb_stream.access import archive_path
-    from OpenMiChroM._cndb_stream.archive import NATIVE
-    if archive_path(path, (NATIVE,)):
+    from OpenMiChroM._cndb_stream.archive import NATIVES
+    if archive_path(path, NATIVES):
         from OpenMiChroM._structural_io.converters import _read_binary
         data, attrs = _read_binary(path, dtype=np.float64)
         chains = data.chain_ids or [str(chromosome)] * data.n_beads

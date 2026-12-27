@@ -706,7 +706,13 @@ class cndbTools:
 
     @staticmethod
     def repack(source, output, *, version, compression=None, fast_start=False):
-        """Make a verified 2.1, 3.0, 4.0, 4.1 or 5.0 copy without replacing a file."""
+        """Make a verified 2.1, 3.0, 4.0, 4.1, 5.0 or experimental 5.1 copy without replacing a file."""
+        if version in ("5.0", "5.1") and not fast_start and (compression is None or compression):
+            from ._cndb_stream.access import archive_path
+            from ._cndb_stream.archive import NATIVES
+            if archive_path(source, NATIVES):
+                from ._cndb_stream.transcode import transcode
+                return transcode(source, output, version)
         from ._cndb_stream.repack import repack_cndb
         return repack_cndb(source, output, version=version, compression=compression, fast_start=fast_start)
 
@@ -725,7 +731,7 @@ class cndbTools:
 
     @staticmethod
     def extract(source, output, *, trajectory=None):
-        """Save one local CNDB trajectory as a standalone native 5.0 archive."""
+        """Save one local CNDB trajectory as a standalone native 5.x archive."""
         from ._cndb_stream.assembly import extract
         return extract(source, output, trajectory=trajectory)
 
@@ -738,9 +744,9 @@ class cndbTools:
     @staticmethod
     def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=None, dtype=None,
                fast_start=False, version="4.0"):
-        """Write CNDB 4.0, hybrid 4.1 or native 5.0 one frame at a time.
+        """Write CNDB 4.0, hybrid 4.1 or native 5.x one frame at a time.
 
-        Call ``write(frame_id, xyz)`` in order. Only 5.0 can omit n_frames.
+        Call ``write(frame_id, xyz)`` in order. Native 5.x can omit n_frames.
         The file is published on successful close, not while the run is live.
         Coordinate precision is inferred from the first frame unless specified.
         """
@@ -958,7 +964,7 @@ class cndbTools:
             transferred_rows = sum(stop - start for start, stop in ranges)
             planned_transferred_bytes = transferred_rows * 3 * itemsize
             # Compressed wire bytes may be smaller than the decoded selection.
-            if self.is_remote and self.format_version in ("4.1", "5.0"):
+            if self.is_remote and self.format_version in ("4.1", "5.0", "5.1"):
                 transferred_bytes = measured_transferred_bytes
             else:
                 transferred_bytes = max(planned_transferred_bytes, measured_transferred_bytes)
@@ -984,7 +990,7 @@ class cndbTools:
 
     def _stream_frames(self, frames, ranges, batch_frames):
         reader = getattr(self._stream_backend, "traj", None)
-        if (self.is_remote and self.format_version == "5.0" and len(ranges) == 1
+        if (self.is_remote and self.format_version in ("5.0", "5.1") and len(ranges) == 1
                 and len(frames) > 1 and batch_frames != 1):
             start, stop = ranges[0]
             yield from reader.iter_native_frames(frames, start, stop, batch_frames)

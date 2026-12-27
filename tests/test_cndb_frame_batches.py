@@ -11,12 +11,12 @@ from tests.test_cndbtools_stream import _RangeRequestHandler, _serve_directory
 IDS = [4, 12, 18, 75, 83]  # Physically adjacent, but not consecutive labels.
 
 
-@pytest.fixture
-def remote(tmp_path, monkeypatch):
+@pytest.fixture(params=['5.0', '5.1'])
+def remote(tmp_path, monkeypatch, request):
     path = tmp_path / "frames.cndb"
     data = np.random.default_rng(24).normal(size=(len(IDS), 4800, 3)).astype("f4")
     data[2] = 0  # Force a shorter slot layout mid-batch.
-    with CndbTools.writer(path, types=["A1"] * 4800, n_frames=len(IDS), version="5.0") as out:
+    with CndbTools.writer(path, types=["A1"] * 4800, n_frames=len(IDS), version=request.param) as out:
         for key, xyz in zip(IDS, data):
             out.write(key, xyz)
     with path.open("rb") as f:

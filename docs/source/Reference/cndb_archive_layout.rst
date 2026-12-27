@@ -449,3 +449,62 @@ and reject unsupported features explicitly. To exchange with HDF5 tools,
 restore a supported 4.0 copy; preserve the original for native provenance.
 Do not infer viewer compatibility from a file suffix or from support in
 the OpenMiChroM Python reader.
+
+CNDB 5.1: experimental adaptive tiles
+-------------------------------------
+
+This opt-in draft leaves the simulation default at 5.0. Use a separate
+output file; readers that support only 5.0 cannot open 5.1. The Python
+reader on this branch detects either version locally or over HTTP.
+
+.. code-block:: python
+
+   from OpenMiChroM import CndbTools
+
+   CndbTools.repack("run.cndb", "trial.cndb", version="5.1")
+   with CndbTools.open("trial.cndb") as traj:
+       print(traj.format_version, traj.frame_ids[:3])
+   CndbTools.repack("trial.cndb", "compatible.cndb", version="5.0")
+
+For a new trajectory, pass ``version="5.1"`` to ``CndbTools.writer``.
+Native-to-native conversion verifies each frame, its labels and trajectory
+annotations before publishing the new file. Neither conversion nor reading
+requires a previous frame to predict coordinates.
+
+The eight-byte signature is ``43 4e 44 42 35 31 0d 0a``. The directory
+contains ``"version": "5.1"``. Keep the 5.0 directory size, metadata pages,
+frame addressing, slot padding and row/tile CRC rules. The CRC includes
+the tag, if present. A trajectory copied into a mixed assembly without a
+``codec`` field still uses 5.0. A 5.1 writer marks adaptive trajectories
+with ``"codec": "adaptive"``. Reject unknown codecs.
+
+For a tile of *n* rows and *w* bytes per float, a payload of exactly
+``3*n*w`` bytes is raw XYZ in file byte order, without a tag. A shorter
+payload starts with one byte:
+
+* **1**: compressed 5.0 delta payload.
+* **2**: zlib stream of the byte planes of the original words, in file
+  order. Require exactly ``3*n*w`` inflated bytes.
+* **3**: packed integer differences, as described below.
+* **4**: the same packing, after a bitmap of ``ceil(n/8)`` bytes. A set bit
+  denotes three identical quiet NaNs with word value ``0x7fc00000`` or
+  ``0x7ff8000000000000``. Omit these rows during prediction and restore
+  them at their original indices. All other bit patterns are literal data.
+
+For tags 3 and 4, store the first remaining row as three little-endian
+unsigned words. If no rows remain there is no origin. With at least two
+remaining rows, append three one-byte shifts followed by three one-byte
+field widths, each in XYZ order. Take modular differences of consecutive
+remaining words on each axis, view as signed, remove common low zero
+bits by arithmetic right shift, then ZigZag encode. Pack the low bits of
+each field in XYZ order without alignment. Both the bitmap and packed
+stream are least-significant bit first with zero final padding. Require
+each shift below ``8*w`` and shift plus field width at most ``8*w``.
+Decode by reversing ZigZag, shifting left and accumulating modulo
+``2**(8*w)``. Do not perform arithmetic on floating-point coordinates.
+
+To compare complete archives made from the same HDF5 input, run
+``python -m scripts.benchmark_cndb51 input.cndb --samples 24 --batch 500``
+from the repository root. The benchmark uses a local HTTP range server,
+not internet latency. It reports opening, single-frame and sequential
+reads separately and checks the returned coordinate bytes against the input.
