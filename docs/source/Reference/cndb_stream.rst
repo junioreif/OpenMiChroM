@@ -340,6 +340,20 @@ decode a block. Differences are computed on integer bit patterns, without
 rounding the original floats. A block is stored raw if compression would
 not reduce its size.
 
+For a sequence of remote native frames, use the stored labels in file order:
+
+.. code-block:: python
+
+   with CndbTools.open(url) as reader:
+       xyz = reader.xyz(frames=reader.frame_ids[:500])
+       print(reader.stream_stats()["coordinate_range_requests"])
+
+Adjacent slots share an HTTP request up to 4 MiB. A single larger frame
+can still be read. The reader does not bridge gaps between selected tiles
+or reorder frames. Use ``batch_frames=16`` to limit each request to 16 frames,
+or ``batch_frames=1`` to disable grouping. This limits transfer buffers, not
+the size of the returned array.
+
 Both formats are for **immutable** files. Write a new copy after edits.
 4.1 uses a 16 KiB HDF5 user block and 5.0 reserves 32 KiB at the front.
 In 5.0, descriptors that exceed the initial directory are paged. The

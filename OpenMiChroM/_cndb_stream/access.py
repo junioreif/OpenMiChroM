@@ -144,6 +144,17 @@ class ArchiveReader:
         self.data_bytes_read += self.bytes_read - before
         return result
 
+    def iter_native_frames(self, frames, start, stop, batch_frames):
+        """Yield coordinates, wire bytes attributed to this row and range count."""
+        for offset, length, batch in self.series.batches(frames, start, stop, batch_frames):
+            if self.closed:
+                raise ValueError("Cannot read a closed CNDB.")
+            before = self.bytes_read
+            try:
+                yield from self.series.read_batch(offset, length, batch, start, stop)
+            finally:
+                self.data_bytes_read += self.bytes_read - before
+
     @property
     def bytes_read(self):
         return self.file.bytes_read if self.file is not None else 0

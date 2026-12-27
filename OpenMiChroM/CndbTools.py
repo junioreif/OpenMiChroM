@@ -863,9 +863,14 @@ class cndbTools:
         destination = source.with_suffix(".cndb")
         return str(self.ndb_to_cndb(source, destination, overwrite=True))
     
-    def xyz(self, frames=None, beadSelection=None, XYZ=(0, 1, 2), coalesce=True, max_gap=0, max_ranges=128):
+    def xyz(self, frames=None, beadSelection=None, XYZ=(0, 1, 2), coalesce=True, max_gap=0,
+            max_ranges=128, *, batch_frames=None):
         R"""
         Get the selected beads' 3D position from a **cndb** or **ndb** for multiple frames.
+
+        Remote native CNDB reads combine adjacent frame ranges up to 4 MiB.
+        Set `batch_frames` to a positive integer to cap frames per request,
+        or to 1 to disable batching. Single-frame and local reads are unchanged.
         
         Args:
             frames (list, required):
@@ -880,8 +885,11 @@ class cndbTools:
         """
         if self.closed:
             raise ValueError("Cannot read coordinates from closed CNDBTools resources.")
+        if batch_frames is not None and (isinstance(batch_frames, bool)
+                or not isinstance(batch_frames, (int, np.integer)) or batch_frames < 1):
+            raise ValueError("batch_frames must be a positive integer or None.")
         if self._stream_backend is not None:
-            return self._xyz_stream(frames, beadSelection, XYZ, coalesce, max_gap, max_ranges)
+            return self._xyz_stream(frames, beadSelection, XYZ, coalesce, max_gap, max_ranges, batch_frames)
         if self.cndb is None or self.closed:
             raise ValueError("Load a CNDB file before requesting coordinates.")
 
@@ -913,6 +921,7 @@ class cndbTools:
         coalesce=True,
         max_gap=0,
         max_ranges=128,
+        batch_frames=None,
     ):
         R"""
         Streaming implementation of ``xyz`` using the internal CNDB backend.
@@ -938,10 +947,7 @@ class cndbTools:
         if not frames:
             return np.empty((0, requested_rows, axis_selection.size), dtype=float)
 
-        for frame in frames:
-            data_bytes_before = self.stream_data_bytes_read
-            coords = self._stream_read_ranges(frame, ranges)
-            data_bytes_after = self.stream_data_bytes_read
+        for coords, measured_transferred_bytes, requests in self._stream_frames(frames, ranges, batch_frames):
             if post_selection is not None:
                 coords = np.take(coords, post_selection, axis=0)
             frame_list.append(np.take(coords, axis_selection, axis=1))
@@ -951,21 +957,20 @@ class cndbTools:
                 itemsize = np.dtype(np.float32).itemsize
             transferred_rows = sum(stop - start for start, stop in ranges)
             planned_transferred_bytes = transferred_rows * 3 * itemsize
-            measured_transferred_bytes = max(0, data_bytes_after - data_bytes_before)
             # Compressed wire bytes may be smaller than the decoded selection.
             if self.is_remote and self.format_version in ("4.1", "5.0"):
                 transferred_bytes = measured_transferred_bytes
             else:
                 transferred_bytes = max(planned_transferred_bytes, measured_transferred_bytes)
             requested_bytes = requested_rows * 3 * itemsize
-            self._stream_selection_stats["coordinate_range_requests"] += len(ranges)
+            self._stream_selection_stats["coordinate_range_requests"] += requests
             self._stream_selection_stats["requested_data_bytes"] += requested_bytes
             self._stream_selection_stats["transferred_data_bytes"] += transferred_bytes
             self._stream_selection_stats["overfetch_bytes"] += max(
                 0,
                 transferred_bytes - requested_bytes,
             )
-            self._stream_selection_stats["range_request_count"] += len(ranges)
+            self._stream_selection_stats["range_request_count"] += requests
             self._stream_selection_stats["requested_coordinate_bytes"] += requested_bytes
             self._stream_selection_stats["transferred_coordinate_bytes"] += transferred_bytes
             self._stream_selection_stats["overfetch_coordinate_bytes"] += max(
@@ -973,9 +978,21 @@ class cndbTools:
                 transferred_bytes - requested_bytes,
             )
             if strategy == "coalesced-ranges":
-                self._stream_selection_stats["coalesced_range_count"] += len(ranges)
+                self._stream_selection_stats["coalesced_range_count"] += requests
             self._stream_selection_stats["selection_strategy"] = strategy
         return(np.array(frame_list))
+
+    def _stream_frames(self, frames, ranges, batch_frames):
+        reader = getattr(self._stream_backend, "traj", None)
+        if (self.is_remote and self.format_version == "5.0" and len(ranges) == 1
+                and len(frames) > 1 and batch_frames != 1):
+            start, stop = ranges[0]
+            yield from reader.iter_native_frames(frames, start, stop, batch_frames)
+            return
+        for frame in frames:
+            before = self.stream_data_bytes_read
+            coords = self._stream_read_ranges(frame, ranges)
+            yield coords, max(0, self.stream_data_bytes_read - before), len(ranges)
 
     def _stream_read_ranges(self, frame, ranges):
         blocks = []

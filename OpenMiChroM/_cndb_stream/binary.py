@@ -10,6 +10,7 @@ from .archive import MAX_FRAME, NATIVE_SIZE, Series, check_span, describe, infla
 from .exceptions import CNDBFormatError
 
 MAX_BEADS = 1600
+MAX_BATCH_BYTES = 4 * 1024**2
 _BLOCK = struct.Struct("<II")  # payload bytes, CRC32 bound to frame and tile
 
 
@@ -189,16 +190,51 @@ class BinarySeries(Series):
     def check_row(self, row):
         self.coordinates(row, None, None, check_only=True)
 
+    def _span(self, row, first, last):
+        start_row, base, bounds = self.parts[bisect_right(self.ends, row)]
+        offset = self.offset + base + (row - start_row) * bounds[-1] + bounds[first]
+        return offset, bounds[last + 1] - bounds[first], bounds
+
+    def batches(self, frames, begin, end, max_frames):
+        """Group adjacent slots only. Labels need not be consecutive integers."""
+        first, last = begin // self.width, (end - 1) // self.width
+        batch, base, length = [], 0, 0
+        for key in frames:
+            row = self.row(key)
+            offset, size, bounds = self._span(row, first, last)
+            if batch and (offset != base + length or length + size > MAX_BATCH_BYTES
+                          or len(batch) == max_frames):
+                yield base, length, batch
+                batch, length = [], 0
+            if not batch:
+                base = offset
+            batch.append((row, size, bounds))
+            length += size
+        if batch:
+            yield base, length, batch
+
+    def read_batch(self, offset, length, batch, begin, end):
+        # A single large frame still uses the original per-frame size limit.
+        limit = MAX_BATCH_BYTES if len(batch) > 1 else MAX_FRAME + len(batch[0][2]) * _BLOCK.size
+        packed = memoryview(self.read(offset, length, limit=limit))
+        cursor = 0
+        for row, size, bounds in batch:
+            coords = self._unpack(packed[cursor:cursor + size], row, begin, end, bounds)
+            yield coords, size, int(cursor == 0)
+            cursor += size
+
     def coordinates(self, row, start, stop, *, check_only=False):
         begin, end, _ = slice(start, stop).indices(self.n)
         if end <= begin:
             return np.empty((0, 3), dtype=self.dtype)
         first, last = begin // self.width, (end - 1) // self.width
-        start_row, base, bounds = self.parts[bisect_right(self.ends, row)]
-        offset = self.offset + base + (row - start_row) * bounds[-1] + bounds[first]
-        length = bounds[last + 1] - bounds[first]
+        offset, length, bounds = self._span(row, first, last)
         # All selected slots are adjacent: only one range for a whole frame.
         packed = self.read(offset, length, limit=MAX_FRAME + len(bounds)*_BLOCK.size)
+        return self._unpack(packed, row, begin, end, bounds, check_only)
+
+    def _unpack(self, packed, row, begin, end, bounds, check_only=False):
+        first, last = begin // self.width, (end - 1) // self.width
         result = None if check_only else np.empty((end - begin, 3), dtype=self.dtype)
         for tile in range(first, last + 1):
             pos = bounds[tile] - bounds[first]
@@ -206,7 +242,7 @@ class BinarySeries(Series):
             if length + _BLOCK.size > bounds[tile + 1] - bounds[tile]:
                 raise CNDBFormatError("Binary payload exceeds tile size.")
             payload_end = pos + _BLOCK.size + length
-            data = packed[pos + _BLOCK.size:payload_end]
+            data = bytes(packed[pos + _BLOCK.size:payload_end])
             if any(packed[payload_end:bounds[tile + 1] - bounds[first]]):
                 raise CNDBFormatError("Nonzero binary slot padding.")
             if _crc(data, row, tile) != checksum:
