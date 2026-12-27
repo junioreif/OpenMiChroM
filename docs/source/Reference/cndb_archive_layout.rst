@@ -362,7 +362,8 @@ with checked arithmetic; an empty shape has one element.
 OpenMiChroM simulation profile
 ------------------------------
 
-The ``cndb5`` reporter writes one file per chain. The first saved frame
+On ``cndb-next``, ``trajFormat="cndb"`` writes one native file per chain.
+The first saved frame
 has ID 0; this is not the OpenMM integration step. Bead types and any
 supplied genomic intervals follow the order of beads in the chain.
 With reporter metadata enabled, trajectory attributes include

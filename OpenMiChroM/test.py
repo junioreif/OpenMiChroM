@@ -69,8 +69,8 @@ def _simulation(root, platform, threads):
     sim.createSimulation()
     _require(sim.context.getPlatform().getName() == platform, "Unexpected OpenMM platform")
     print("Actual OpenMM platform:", sim.context.getPlatform().getName())
-    sim.createReporters(statistics=False, traj=True, outputName="check", interval=1)
-    sim.createReporters(statistics=False, traj=True, outputName="native", interval=1, trajFormat="cndb5")
+    sim.createReporters(statistics=False, traj=True, outputName="check", interval=1, trajFormat="cndb-hdf5")
+    sim.createReporters(statistics=False, traj=True, outputName="native", interval=1)
     try:
         sim.run(3, report=False)
         state = sim.context.getState(getPositions=True, getEnergy=True)
@@ -79,6 +79,7 @@ def _simulation(root, platform, threads):
     finally:
         sim.closeTrajectory()
     with CndbTools().load(root / "passive/check_0.cndb") as trajectory:
+        _require(trajectory.format_version == "2.0" and trajectory.indexed, "Expected indexed HDF5")
         _require(trajectory.xyz().shape == (3, 6, 3), "Reporter lost frames or beads")
         with CndbTools.open(root / "passive/native_0.cndb") as native:
             _require(native.format_version == "5.0" and native.types == trajectory.types,

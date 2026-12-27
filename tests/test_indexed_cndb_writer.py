@@ -124,7 +124,7 @@ def _write_tiny_indexed_cndb(tmp_path, *, indexed=True, metadata=True):
     reporter = SaveStructure(
         filePrefix="toy",
         reportInterval=1,
-        mode="cndb",
+        mode="cndb-hdf5",
         folder=str(tmp_path),
         chains=[(0, 3, False)],
         typeListLetter=np.array([b"A1", b"B1", b"A1", b"B1"]),

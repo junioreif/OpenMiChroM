@@ -71,6 +71,18 @@ def test_chirality_follows_bead_axis_and_reverses_under_reflection(frames):
     np.testing.assert_allclose(tools.compute_Chirality(xyz * [-1, 1, 1]), -chi)
 
 
+def test_unfinalized_native_trajectory_warns_and_never_publishes(tmp_path):
+    from OpenMiChroM.CustomReporter import SaveStructure
+    from tests.test_indexed_cndb_writer import _FakeState
+
+    reporter = SaveStructure("unfinished", 1, folder=tmp_path, chains=[(0, 3, False)],
+                             typeListLetter=["A1"] * 4)
+    reporter.report(None, _FakeState(np.zeros((4, 3), dtype="f4")))
+    with pytest.warns(ResourceWarning, match="closeTrajectory"):
+        reporter.__del__()
+    assert not list(tmp_path.iterdir())
+
+
 def test_cpu_simulation_reporting_and_structure_exports(tmp_path: Path):
     sequence = tmp_path / "sequence.txt"
     sequence.write_text(
@@ -92,15 +104,19 @@ def test_cpu_simulation_reporting_and_structure_exports(tmp_path: Path):
         statistics=False,
         traj=True,
         outputName="trajectory",
-        trajFormat="cndb",
+        trajFormat="cndb-hdf5",
         interval=1,
     )
     intervals = np.arange(16, dtype=np.int64).reshape(8, 2) + 3000000000
     simulation.createReporters(statistics=False, traj=True, outputName="native",
-                               trajFormat="cndb5", interval=1, trajGenomicPositions=intervals)
-    simulation.run(nsteps=2, report=False, blockSize=1)
+                               trajFormat="cndb", interval=1, trajGenomicPositions=intervals)
+    simulation.createReporters(statistics=False, traj=True, outputName="default", interval=1)
+    simulation.createReporters(statistics=False, traj=True, outputName="legacy", interval=1,
+                               trajFormat="cndb", trajIndexed=False)
+    for _ in range(2):
+        simulation.run(nsteps=1, report=False, blockSize=1)
     assert not (output / "native_0.cndb").exists()
-    simulation.saveStructure(fileName="one.cndb", mode="cndb5")
+    simulation.saveStructure(fileName="one.cndb", mode="cndb")
 
     for mode in ("ndb", "pdb", "gro", "xyz"):
         simulation.saveStructure(fileName="snapshot", mode=mode)
@@ -111,6 +127,13 @@ def test_cpu_simulation_reporting_and_structure_exports(tmp_path: Path):
     simulation.run(nsteps=1, report=False)
 
     with CndbTools().load(output / "trajectory_0.cndb") as trajectory:
+        assert trajectory.format_version == "2.0" and trajectory.indexed
+        with CndbTools.open(output / "default_0.cndb") as default:
+            assert default.format_version == "5.0" and default.indexed
+            np.testing.assert_array_equal(default.xyz(), trajectory.xyz())
+        with CndbTools.open(output / "legacy_0.cndb") as legacy:
+            assert legacy.format_version == "2.0" and not legacy.indexed
+            np.testing.assert_array_equal(legacy.xyz(), trajectory.xyz())
         assert trajectory.Nframes == 2
         assert trajectory.Nbeads == 8
         assert trajectory.xyz().shape == (2, 8, 3)
@@ -126,6 +149,7 @@ def test_cpu_simulation_reporting_and_structure_exports(tmp_path: Path):
             np.testing.assert_array_equal(page["children"]["simulation_step"]["data"], [1, 2])
             np.testing.assert_allclose(page["children"]["time"]["data"], [0.01, 0.02])
         with CndbTools.open(output / "one_0.cndb") as snapshot:
+            assert snapshot.format_version == "5.0"
             np.testing.assert_array_equal(snapshot.xyz(), trajectory.xyz(frames=[1]))
 
     # Exercise the supported NDB auto-conversion against the actual current

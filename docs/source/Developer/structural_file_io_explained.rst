@@ -750,20 +750,21 @@ Definitions:
 ``overfetch_coordinate_bytes``
   ``transferred_coordinate_bytes - requested_coordinate_bytes`` when positive.
 
-13. New indexed CNDB writer
+13. CNDB trajectory writers
 ---------------------------
 
-The writer path is in ``OpenMiChroM/CustomReporter.py`` and
-``OpenMiChroM/_cndb_stream/embedded_writer.py``.
+Use ``sim.createReporters(traj=True, trajFormat="cndb")`` for native CNDB 5.
+After the last run, call ``sim.closeTrajectory()`` to finalize the files.
+See :doc:`/Reference/cndb_stream` for reading and writing examples.
 
-``SaveStructure`` now accepts:
+For programs that require HDF5, use the compatibility writer:
 
 .. code-block:: python
 
    SaveStructure(
        filePrefix="traj",
        reportInterval=1000,
-       mode="cndb",
+       mode="cndb-hdf5",
        indexed=True,
        metadata=True,
        coordinate_dtype=None,
@@ -775,13 +776,13 @@ The writer path is in ``OpenMiChroM/CustomReporter.py`` and
 
    sim.createReporters(
        traj=True,
-       trajFormat="cndb",
+       trajFormat="cndb-hdf5",
        trajIndexed=True,
        trajMetadata=True,
        trajCoordinateDtype=None,
    )
 
-For ``mode="cndb"``:
+For ``mode="cndb-hdf5"``:
 
 1. The reporter creates one ``.cndb`` file per chain.
 2. If ``metadata=True``, it calls ``initialize_cndb_header``.

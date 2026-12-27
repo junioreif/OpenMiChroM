@@ -31,19 +31,24 @@ specific exceptions from ``OpenMiChroM._cndb_stream``.
 Save a simulation as native CNDB 5
 ===================================
 
-For an existing simulation, select the experimental writer once. Use a new
-output name for each run. After the last call to ``run``, close the trajectory:
+On the ``cndb-next`` branch, the usual ``trajFormat="cndb"`` now writes
+native CNDB 5. You can also omit the format. Use a new output name for
+each simulation. Close the trajectory once, after the last call to ``run``:
 
 .. code-block:: python
 
-   sim.createReporters(traj=True, trajFormat="cndb5", outputName="run", interval=1000)
+   sim.createReporters(traj=True, trajFormat="cndb", outputName="run", interval=1000)
    sim.run(nsteps=5000)
    sim.closeTrajectory()
 
 The first chain is ``run_0.cndb`` in the simulation output folder. To save a
-single snapshot instead, use ``sim.saveStructure("snapshot", mode="cndb5")``.
-Only finalized files can be read. Existing files are not overwritten.
-To keep the indexed HDF5 layout, use the default ``trajFormat="cndb"``.
+single snapshot instead, use ``sim.saveStructure("snapshot", mode="cndb")``.
+Native files are available only after closing and never overwrite a previous
+run. Save at least one frame: the run must reach a reporting step.
+
+**Compatibility:** Use ``trajFormat="cndb-hdf5"`` for programs that open
+files with h5py or earlier viewer releases. As before, ``trajIndexed=False``
+selects unindexed HDF5. The filename extension is the same in every case.
 
 .. code-block:: python
 
@@ -126,8 +131,7 @@ Do not share signed URLs or cache files containing them.
 Experimental CNDB layouts
 ==========================
 
-Create a separate, verified copy. The simulation reporter defaults do not
-change. Use new file names for the outputs:
+Create a separate, verified copy. Use new file names for the outputs:
 
 .. code-block:: python
 

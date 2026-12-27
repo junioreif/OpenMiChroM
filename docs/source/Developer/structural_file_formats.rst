@@ -4,7 +4,8 @@ Structural File Formats
 OpenMiChroM CNDB v2
 -------------------
 
-OpenMiChroM writes CNDB trajectory files as HDF5. The CNDB v2 writer supports
+The default simulation reporter writes :doc:`native CNDB 5 </Reference/cndb_archive_layout>`.
+The optional CNDB v2 HDF5 writer supports
 the historical root-frame layout so existing local readers remain usable:
 
 .. code-block:: text
@@ -160,9 +161,10 @@ Writer options
        trajMetadata=True,
    )
 
-Call ``close()`` on a direct ``SaveStructure`` instance when writing is done.
-That finalization updates ``n_frames``, writes ``/_index``, and records
-``_index_offset``.
+Call ``sim.closeTrajectory()`` after the last run, or ``close()`` on a direct
+``SaveStructure`` instance. Native CNDB 5 finalizes its binary directory.
+For HDF5, use ``cndb-hdf5`` instead of ``cndb``. Closing indexed HDF5 updates
+``n_frames``, writes ``/_index``, and records ``_index_offset``.
 
 Current limitations
 -------------------

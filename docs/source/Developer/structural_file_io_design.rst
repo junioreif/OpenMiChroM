@@ -22,6 +22,8 @@ The main entry points are:
    * - ``convert_structure_file(...)``
      - Convert small local structural files among supported formats
    * - ``SaveStructure(..., mode="cndb")``
+     - Write native CNDB 5 with a binary directory, one file per chain
+   * - ``SaveStructure(..., mode="cndb-hdf5")``
      - Write CNDB v2 files with ``/Header`` and an embedded object index
 
 Detection

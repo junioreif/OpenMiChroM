@@ -2,6 +2,7 @@
 # This file is from the Open-MiChroM project, released under the MIT License.
 
 import os
+import warnings
 import h5py
 import numpy as np
 from openmm import unit
@@ -23,17 +24,19 @@ class SaveStructure(StateDataReporter):
     """
     Custom OpenMM reporter to save the 3D positions of beads during simulation.
 
-    Use cndb for indexed HDF5 or cndb5 for a finalized native archive.
+    Use cndb for native CNDB 5 or cndb-hdf5 for older HDF5 tools.
+    Close the reporter after the last frame to finish the archive.
 
     Args:
         filePrefix (str): Prefix for the output files.
         reportInterval (int): The interval (in time steps) at which to report the data.
-        mode (str): 'cndb', 'cndb5', 'swb', 'ndb', 'pdb', 'gro' or 'xyz'.
+        mode (str): 'cndb', 'cndb-hdf5', 'swb', 'ndb', 'pdb', 'gro' or 'xyz'.
         folder (str, optional): Directory where the files will be saved. Defaults to current directory.
         chains (list of tuples): List of chains, where each chain is a tuple (start, end, isRing).
         typeListLetter (list): List of bead types corresponding to their letters.
         diffTypes (list, optional): List indicating different types for each bead. Defaults to None.
-        genomic_positions (array, optional): Integer (beads, 2) intervals for 'cndb5'.
+        indexed (bool): False selects classic unindexed HDF5 for 'cndb'.
+        genomic_positions (array, optional): Integer (beads, 2) intervals for native CNDB.
     """
 
     def __init__(self, filePrefix, reportInterval, mode='cndb', folder='.',
@@ -59,16 +62,21 @@ class SaveStructure(StateDataReporter):
         self._coordinate_dtypes = []
         self._native = None
 
-        if genomic_positions is not None and self.mode != 'cndb5':
-            raise ValueError("genomic_positions requires mode='cndb5'.")
+        # Keep explicit opt-outs from indexing and the earlier preview spelling.
+        if self.mode == 'cndb' and not self.indexed:
+            self.mode = 'cndb-hdf5'
+        elif self.mode == 'cndb5':
+            if not self.indexed:
+                raise ValueError("CNDB 5 always contains its own directory; use indexed=True.")
+            self.mode = 'cndb'
+        if genomic_positions is not None and self.mode != 'cndb':
+            raise ValueError("genomic_positions requires mode='cndb' with indexed=True.")
 
         # Ensure the output folder exists
         os.makedirs(self.folder, exist_ok=True)
 
-        if self.mode == 'cndb5':
+        if self.mode == 'cndb':
             from ._cndb_stream.simulation import simulation_files
-            if not self.indexed:
-                raise ValueError("CNDB 5 always contains its own directory; use indexed=True.")
             native = simulation_files(
                 os.path.join(self.folder, self.filePrefix), self.chains, self.typeListLetter,
                 genomic_positions, self.reportInterval, self.coordinate_dtype, self.metadata,
@@ -76,7 +84,6 @@ class SaveStructure(StateDataReporter):
             self._append_native = native.__enter__()
             self._native = native
 
-        # Initialize storage if using 'cndb' mode
         if self.mode == 'swb':
             info = {
             'version' : '1.0.0',
@@ -99,8 +106,7 @@ class SaveStructure(StateDataReporter):
                 C.create_dataset('genomic_position',data=np.array(range_list))
                 self.storage.append(storageFile)
 
-        # Initialize storage if using 'cndb' mode
-        if self.mode == 'cndb':
+        if self.mode == 'cndb-hdf5':
             self.storage = []
             for k, chain in enumerate(self.chains):
                 fname = os.path.join(self.folder, f"{self.filePrefix}_{k}.cndb")
@@ -128,6 +134,12 @@ class SaveStructure(StateDataReporter):
         try:
             if getattr(self, '_native', None) is not None:
                 self._finish_native(GeneratorExit())
+                if self.step:
+                    warnings.warn(
+                        f"Unfinalized CNDB trajectory {self.filePrefix!r} was discarded. "
+                        "Call sim.closeTrajectory() or reporter.close() after the last run.",
+                        ResourceWarning,
+                    )
             else:
                 self.close()
         except Exception:
@@ -162,7 +174,7 @@ class SaveStructure(StateDataReporter):
         if self._closed or not hasattr(self, 'storage'):
             return
 
-        if self.mode == 'cndb':
+        if self.mode == 'cndb-hdf5':
             for k, storageFile in enumerate(self.storage):
                 if storageFile.id.valid:
                     if self.metadata:
@@ -203,7 +215,7 @@ class SaveStructure(StateDataReporter):
             simulation: The Simulation to generate a report for.
             state: The current State of the simulation.
         """
-        if self.mode == 'cndb5':
+        if self.mode == 'cndb':
             if self._closed:
                 raise ValueError("CNDB 5 reporter is closed.")
             try:
@@ -226,7 +238,7 @@ class SaveStructure(StateDataReporter):
                 pos.create_dataset(f't_{self.step}',data=data[chain[0]:chain[1]+1])
 
         # Save the structure based on the specified mode
-        elif self.mode == 'cndb':
+        elif self.mode == 'cndb-hdf5':
             for k, chain in enumerate(self.chains):
                 frame_data = np.asarray(data[chain[0]:chain[1]+1])
                 if self.coordinate_dtype is not None:

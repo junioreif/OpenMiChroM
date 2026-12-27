@@ -1481,9 +1481,9 @@ class MiChroM:
                 The file name for saving trajectory data. If `None`, defaults to `self.name`.
                 (Default: `None`)
             trajFormat (str, optional):
-                Use `'cndb'` for HDF5 or `'cndb5'` for a native archive per
+                Use `'cndb'` (default) for a native CNDB 5 archive per
                 chain. Call `closeTrajectory()` after the last run to finalize
-                the files. Other options: `'swb'`, `'ndb'`, `'pdb'`, `'gro'`, `'xyz'`.
+                the files. Other options: `'cndb-hdf5'`, `'swb'`, `'ndb'`, `'pdb'`, `'gro'`, `'xyz'`.
                 (Default: `'cndb'`)
             energyComponents (bool, optional):
                 If `True`, saves energy components per force group to a separate file named `'energyComponents.txt'` in the simulation folder.
@@ -1493,9 +1493,9 @@ class MiChroM:
                 The interval (in time steps) at which to report data.
                 (Default: `1000`)
             trajIndexed (bool, optional):
-                If `True`, new CNDB trajectory files include an embedded HDF5
-                object index for remote byte-range streaming. Native CNDB 5
-                always requires its directory.
+                Native CNDB includes a directory for remote byte-range reads.
+                Use `trajFormat='cndb-hdf5'` for indexed HDF5. Setting
+                `trajIndexed=False` selects legacy unindexed HDF5.
                 (Default: `True`)
             trajMetadata (bool, optional):
                 If `True`, new CNDB trajectory files include a `/Header`
@@ -1508,7 +1508,7 @@ class MiChroM:
                 (Default: `None`)
             trajGenomicPositions (array, optional):
                 Integer genomic intervals of shape (beads, 2), in simulation
-                bead order. Available with `'cndb5'`. No resolution is assumed.
+                bead order. Available for native CNDB. No resolution is assumed.
         """
         if outputName is None:
             outputName = self.name
@@ -2274,11 +2274,11 @@ class MiChroM:
                 - `'pdb'`: Protein Data Bank format.
                 - `'gro'`: GROMACS GRO format.
                 - `'ndb'`: Nucleome Data Bank format.
-                - `'cndb5'`: Native CNDB, one finalized .cndb file per chain.
+                - `'cndb'`: Native CNDB 5, one finalized .cndb file per chain.
                 (Default: `'gro'`)
         """
         
-        if mode == "cndb5":
+        if mode.lower() in ("cndb", "cndb5"):
             prefix = (f"{self.name}_step{self.simulation.currentStep}" if fileName is None
                       else os.path.splitext(fileName)[0])
             with SaveStructure(prefix, 1, mode=mode, folder=self.folder,

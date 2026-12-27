@@ -244,7 +244,7 @@ def test_unknown_count_errors_and_cleanup(tmp_path):
     assert not (tmp_path / "missing").exists()
 
 
-@pytest.mark.parametrize("mode", ["cndb", "cndb5"])
+@pytest.mark.parametrize("mode", ["cndb", "cndb-hdf5", "cndb5"])
 def test_actual_reporter_chain_order(tmp_path, mode):
     pytest.importorskip("openmm")
     from OpenMiChroM.CustomReporter import SaveStructure
