@@ -10,7 +10,12 @@ class CNDBIndexError(CNDBStreamError):
 
 
 class MissingEmbeddedIndex(CNDBIndexError):
-    """The archive has no legacy object map; try its HDF5 directory instead."""
+    """No legacy object map. Keep probe costs when switching to paged access."""
+
+    def __init__(self, message, *, probe_bytes=0, probe_requests=0):
+        super().__init__(message)
+        self.probe_bytes = probe_bytes
+        self.probe_requests = probe_requests
 
 
 class CNDBFormatError(CNDBStreamError):

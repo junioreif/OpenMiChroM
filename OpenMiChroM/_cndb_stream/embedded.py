@@ -102,6 +102,7 @@ class BufferedStrictRangeFile:
         self.max_size = int(max_size)
         self._pos = 0
         self._chunks: list[tuple[int, bytes]] = []
+        self.requests = 0
         self.closed = False
 
     @property
@@ -133,6 +134,7 @@ class BufferedStrictRangeFile:
         if int(size) > self.max_size:
             self.file_reader.seek(start)
             data = self.file_reader.read(int(size))
+            self.requests += 1
             self._pos += len(data)
             return data
 
@@ -141,6 +143,7 @@ class BufferedStrictRangeFile:
             fetch_size = max(int(size), self.fetch_size)
             self.file_reader.seek(start)
             fetched = self.file_reader.read(fetch_size)
+            self.requests += 1
             self._add_to_cache(start, fetched)
             data = self._read_from_cache(start, int(size))
         if data is None:
@@ -191,7 +194,9 @@ class EmbeddedIndexProvider:
         index_cache_path: str | Path | None = None,
         use_index_cache: bool = True,
     ) -> None:
-        file_cls = load_pyfive_file_class()
+        from .archive import HYBRID, NATIVE
+        from .fast_start import MAGIC
+
         raw_file = StrictRangeFile(h5_url, timeout=timeout)
         self._range_file = BufferedStrictRangeFile(
             raw_file,
@@ -200,13 +205,29 @@ class EmbeddedIndexProvider:
         )
         self.index_cache_path = str(index_cache_path) if index_cache_path is not None else None
         self.index_cache_hit = False
+        # Check before consulting a saved HDF5 map. A file at the same URL
+        # may have been repacked. pyfive reuses this buffer for classic files.
+        signature = self._range_file.read(8)
+        self._range_file.seek(0)
+        if signature in (MAGIC, HYBRID, NATIVE):
+            self._range_file.close()
+            raise MissingEmbeddedIndex(
+                "This CNDB uses its own directory. Use auto or paged access.",
+                probe_bytes=self._range_file.bytes_read, probe_requests=self._range_file.requests,
+            )
+        file_cls = load_pyfive_file_class()
+        probe_h5 = file_cls(self._range_file, index={"__dummy__": {}})
+        offset = _embedded_offset(probe_h5, self._range_file)
         if index_cache_path is not None and use_index_cache and Path(index_cache_path).exists():
             embedded = load_embedded_index_cache(Path(index_cache_path), h5_url=h5_url)
+            if embedded["object_offset"] != offset:
+                raise CNDBIndexError(
+                    "The embedded index has moved. Use a new cache path or use_index_cache=False."
+                )
             self.index_cache_hit = True
             self._index_bytes_read = 0
         else:
-            probe_h5 = file_cls(self._range_file, index={"__dummy__": {}})
-            embedded = read_embedded_object_index(probe_h5, self._range_file)
+            embedded = _read_embedded_object_index(offset, self._range_file)
             self._index_bytes_read = int(embedded["compressed_nbytes"])
             if index_cache_path is not None and use_index_cache:
                 write_embedded_index_cache(Path(index_cache_path), h5_url=h5_url, embedded=embedded)
@@ -559,17 +580,23 @@ def load_pyfive_dataset_backend():
     return DataObjects, DatasetID
 
 
-def read_embedded_object_index(h5_probe: Any, range_file: BufferedStrictRangeFile) -> dict[str, Any]:
-    """Read the embedded gzip JSON object-offset index by byte ranges."""
+def _embedded_offset(h5_probe: Any, range_file: BufferedStrictRangeFile) -> int:
+    """Check the file for an object map before looking in a legacy cache."""
 
     object_offset = _json_int(h5_probe.attrs.get("_index_offset"))
     if object_offset is None:
         object_offset = h5_probe._links.get("_index")
     if object_offset is None:
         raise MissingEmbeddedIndex(
-            "Remote file does not expose an embedded '_index_offset' attribute or '_index' link."
+            "No embedded '_index_offset' attribute or '_index' link. Use auto or paged access.",
+            probe_bytes=range_file.bytes_read, probe_requests=range_file.requests,
         )
 
+    return int(object_offset)
+
+
+def _read_embedded_object_index(object_offset: int, range_file: BufferedStrictRangeFile) -> dict[str, Any]:
+    """Read the embedded gzip JSON object-offset index by byte ranges."""
     DataObjects, _ = load_pyfive_dataset_backend()
     dataobjects = DataObjects(range_file, object_offset)
     if not dataobjects.is_dataset:

@@ -110,8 +110,11 @@ memory. ``stream_stats()["bytes_read"]`` measures response payloads, including
 pages fetched for metadata. Pages can contain parts of other datasets.
 Index bytes include the frame directory lookup; chunked reads can fetch
 whole blocks. By default, ``load``, ``open`` and ``from_remote`` use the same
-paged reader. Pass ``strategy="embedded"`` or an explicit index cache to use
-the original embedded-index reader.
+paged reader. If an old script passes ``index_cache_path``, automatic mode
+uses the cache only for files with a legacy HDF5 object map. For newer
+directories and explicit frame or annotation selections it reads the file
+directly, leaving the cache untouched. Use ``strategy="embedded"`` only
+to require the legacy object map.
 
 For public Dropbox, Google Drive and OneDrive links, the client recognizes
 common file-sharing URLs and requests the download endpoint. A provider may

@@ -81,6 +81,27 @@ def test_legacy_local_sidecar_recovers_byte_order_from_hdf5_header(tmp_path, dty
         assert reader.data_bytes_read == expected.nbytes
 
 
+def test_moved_index_rejects_stale_cache(tmp_path):
+    source, cache = tmp_path / "coords.cndb", tmp_path / "cache.json.gz"
+    _make_file(source, "<f4")
+    write_embedded_index(source)
+    with _serve_directory(tmp_path) as base:
+        url = f"{base}/{source.name}"
+        with CndbTools.open(url, index_cache_path=cache) as first:
+            assert not first.stream_index_cache_hit
+        original = cache.read_bytes()
+        _make_file(source, ">f8")
+        with h5py.File(source, "a") as h5:
+            h5["extra"] = np.arange(2048)
+        write_embedded_index(source)
+        with pytest.raises(CNDBIndexError, match="index has moved"):
+            CndbTools.open(url, index_cache_path=cache)
+        with CndbTools.open(url, index_cache_path=cache, use_index_cache=False) as fresh:
+            assert not fresh.stream_index_cache_hit
+            assert fresh.xyz(frames=[1])[0, 0, 0] == 1.25
+        assert cache.read_bytes() == original
+
+
 def test_remote_sidecar_never_guesses_missing_byte_order(tmp_path):
     source, sidecar = tmp_path / "coordinates.cndb", tmp_path / "index.json"
     expected = _make_file(source, ">f4")

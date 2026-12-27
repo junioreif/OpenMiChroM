@@ -10,11 +10,52 @@ import pytest
 
 from OpenMiChroM import CndbTools
 from OpenMiChroM._cndb_stream import archive, binary
-from OpenMiChroM._cndb_stream.exceptions import CNDBFormatError, FrameNotFoundError
+from OpenMiChroM._cndb_stream.exceptions import CNDBFormatError, FrameNotFoundError, MissingEmbeddedIndex
 from OpenMiChroM._cndb_stream.http_file import RangeFile
 from OpenMiChroM._structural_io import detect_structural_file
 from tests.test_cndb_next import make_sample
-from tests.test_cndbtools_stream import _serve_directory
+from tests.test_cndbtools_stream import _RangeRequestHandler, _serve_directory
+
+
+@pytest.mark.parametrize("version", ["2.1", "3.0", "4.0", "4.1", "5.0"])
+def test_legacy_cache_hint_does_not_force_object_map(tmp_path, version, monkeypatch):
+    path = tmp_path / "file"
+    cache = tmp_path / "old.index.json.gz"
+    cache.write_bytes(b"unrelated legacy cache")
+    xyz = np.arange(18, dtype="f4").reshape(2, 3, 3)
+    source = tmp_path / "old.cndb"
+    with h5py.File(source, "w") as h5:
+        h5.attrs.update(format="cndb", format_version="1.0")
+        h5["types"] = [b"A1", b"B1", b"B2"]
+        h5["6"], h5["12"] = xyz
+    CndbTools.repack(source, path, version=version, fast_start=version == "4.0")
+    lengths = []
+    send_header = _RangeRequestHandler.send_header
+
+    def record(handler, name, value):
+        if name == "Content-Length":
+            lengths.append(int(value))
+        return send_header(handler, name, value)
+
+    monkeypatch.setattr(_RangeRequestHandler, "send_header", record)
+    with _serve_directory(tmp_path) as base:
+        url = base + "/file"
+        with CndbTools().load(url, index_cache_path=cache) as reader:
+            assert reader.format_version == version and not reader.stream_index_cache_hit
+            assert reader.types == ["A1", "B1", "B2"]
+            np.testing.assert_array_equal(reader.xyz(frames=[12]), xyz[1:])
+            assert reader.stream_bytes_read == sum(lengths)
+            assert reader.stream_stats()["http_requests"] == len(lengths)
+        lengths.clear()
+        with CndbTools.open(url, index_cache_path=cache, annotations=False,
+                            frames=[12], use_index_cache=False) as reader:
+            assert reader.frame_ids == ["12"] and not reader.types
+            np.testing.assert_array_equal(reader.xyz(), xyz[1:])
+            assert reader.stream_bytes_read == sum(lengths)
+            assert reader.stream_stats()["http_requests"] == len(lengths)
+        with pytest.raises(MissingEmbeddedIndex, match="paged"):
+            CndbTools.from_remote(url, strategy="embedded")
+        assert cache.read_bytes() == b"unrelated legacy cache"
 
 
 @pytest.mark.parametrize("version", ["4.1", "5.0"])

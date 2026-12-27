@@ -183,9 +183,16 @@ class _CNDBStreamBackend:
         strategy = kwargs.pop("strategy", "auto")
         if strategy not in ("auto", "paged", "embedded"):
             raise ValueError("Expected strategy='auto', 'paged' or 'embedded'.")
-        legacy_options = any(v is not None for v in (index_path, index_url, index_cache_path)) or any(
-            k in kwargs for k in ("fetch_size", "cache_size", "use_index_cache")
-        )
+        hints = ("fetch_size", "cache_size", "use_index_cache")
+        external = index_path is not None or index_url is not None
+        legacy_options = external or index_cache_path is not None or any(k in kwargs for k in hints)
+        if (strategy == "auto" and not external and "directory_url" not in kwargs
+                and ("frames" in kwargs or "annotations" in kwargs)):
+            # A selection uses the paged directory, never the legacy JSON cache.
+            index_cache_path = None
+            legacy_options = False
+            for key in hints:
+                kwargs.pop(key, None)
         if (strategy == "paged" or (strategy == "auto" and not legacy_options)
                 or "frames" in kwargs or "directory_url" in kwargs):
             if any(v is not None for v in (index_path, index_url, index_cache_path)) or strategy == "embedded":
@@ -211,11 +218,13 @@ class _CNDBStreamBackend:
                 self.traj = IndexedCNDB.from_embedded_index(
                     h5_url=h5_url, trajectory=trajectory, index_cache_path=index_cache_path, **kwargs,
                 )
-            except MissingEmbeddedIndex:
+            except MissingEmbeddedIndex as probe:
                 if strategy != "auto":
                     raise
                 self.traj = open_paged(h5_url, remote=True, trajectory=trajectory,
                                        timeout=kwargs.get("timeout", 30))
+                self.traj.file.bytes_read += probe.probe_bytes
+                self.traj.file.requests += probe.probe_requests
 
     @property
     def n_frames(self):
