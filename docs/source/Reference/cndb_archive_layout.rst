@@ -2,8 +2,8 @@
 CNDB 5.0 binary specification and 4.1 hybrid
 =============================================
 
-**Experimental profile, revision 2026-12-26.** This describes the files
-produced by the OpenMiChroM implementation at ``9adda69``. The revision
+**Experimental profile, revision 2026-12-27.** The binary layout follows
+OpenMiChroM ``9adda69``; the simulation reporter was added in ``6ac2460``. The revision
 identifies this document, not a new signature or a released file version.
 For use from Python see :doc:`cndb_stream`. The reader must inspect the
 bytes: both formats can have the same suffix. Only 4.1 embeds HDF5.
@@ -11,6 +11,10 @@ bytes: both formats can have the same suffix. Only 4.1 embeds HDF5.
 The file represents a completed trajectory or collection, not a stream of
 writes to a growing file. Publish only after closing the writer. Never
 combine ranges from different revisions of an object.
+
+For runnable examples, see
+`writing a trajectory <https://github.com/junioreif/OpenMiChroM/blob/cndb-next/Tutorials/write_indexed_cndb.ipynb>`_
+and `reading frames over HTTP <https://github.com/junioreif/OpenMiChroM/blob/cndb-next/Tutorials/stream_remote_cndb.ipynb>`_.
 
 **Implementation and credits.** The native layout uses NumPy, zlib and
 HTTP byte ranges. It does not embed HDF5 or require a Zarr store. The HDF5
@@ -354,6 +358,20 @@ with checked arithmetic; an empty shape has one element.
   ``time`` and ``loops`` are annotations, not the ID lookup table.
   Storage does not imply a unit, genome assembly or genomic coordinate
   convention. Keep those declarations with the source data.
+
+OpenMiChroM simulation profile
+------------------------------
+
+The ``cndb5`` reporter writes one file per chain. The first saved frame
+has ID 0; this is not the OpenMM integration step. Bead types and any
+supplied genomic intervals follow the order of beads in the chain.
+With reporter metadata enabled, trajectory attributes include
+``chain_index``, ``chain_start`` and ``chain_end`` (zero-based, both endpoints
+included in the original simulation), ``is_ring``, ``report_interval``,
+``coordinate_units`` (nanometer), ``coordinate_dtype`` and ``creator``.
+When available, the datasets ``simulation_step`` and ``time`` (picoseconds)
+have one value per saved row. These fields describe this writer; a general
+CNDB 5 reader must not require them or infer missing genomic intervals.
 
 Examples and validation
 -----------------------

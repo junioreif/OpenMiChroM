@@ -56,6 +56,8 @@ The native CNDB 5 prototype uses NumPy, Python's HTTP client, and
 `VMD reader <https://github.com/contessoto/vmd-cndb-reader>`_ and the
 `ChimeraX and PyMOL plugins <https://github.com/contessoto/cndb-viewers>`_
 share a C reader using libcurl, zlib and Tcl, with HDF5 for older files.
+The original VMD reader was developed by Diego Barreto Gomes, with
+earlier work by Angel Mendieta and the vmd-michrom-cndb contributors.
 For the full-file benchmarks, conversion and serving ran on ARIES and
 the client ran on macOS. The originals were ENCODE
 `ENCFF161DID <https://www.encodeproject.org/files/ENCFF161DID/>`_ and
