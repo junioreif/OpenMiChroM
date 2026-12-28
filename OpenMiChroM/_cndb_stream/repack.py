@@ -257,21 +257,23 @@ def _frames(layout):
 
 
 def _check_archive(src, staged, groups, old):
-    from .access import open_paged
+    from .access import ArchiveDirectory
     from .layout import Layout
-    for name in groups:
-        layout = Layout(src[name], old)
-        reader = open_paged(staged, remote=False, trajectory=name, annotations=False)
-        try:
-            if (layout.ids != reader.frame_ids or layout.dtype != reader.series.dtype
-                    or layout.n != reader.n_beads):
+    # Verify against a fresh on-disk directory, retaining one descriptor page.
+    with Path(staged).open("rb") as handle:
+        reader = ArchiveDirectory(handle, remote=False)
+        entries = reader.catalog["trajectories"]
+        if list(entries) != groups:
+            raise CNDBFormatError("Repacked trajectory list mismatch.")
+        for name, entry in entries.items():
+            layout = Layout(src[name], old)
+            series = reader.series_for(entry)
+            if layout.ids != series.keys(None) or layout.dtype != series.dtype or layout.n != series.n:
                 raise CNDBFormatError("Repacked trajectory metadata mismatch.")
             for i, expected in enumerate(_frames(layout)):
-                actual = reader.series.coordinates(i, None, None)
+                actual = series.coordinates(i, None, None)
                 if actual.tobytes() != expected.tobytes():
                     raise CNDBFormatError(f"Coordinate mismatch at {name}/{layout.ids[i]}.")
-        finally:
-            reader.close()
 
 
 def _snapshot(obj, skip, seen, depth=0):
@@ -368,47 +370,52 @@ def _restore_tree(tree, dest):
 def _restore_binary(source, output, fast_start):
     """Return to conventional HDF5, with the same values, IDs and annotations."""
     import h5py
-    from contextlib import closing
     from . import fast_start as fast
-    from .access import open_paged
-    from .archive import NATIVE_SIZE, read_directory
+    from .access import ArchiveDirectory
     from .metadata import read_tree
 
-    with Path(source).open("rb") as file:
-        _, catalog = read_directory(file.read(NATIVE_SIZE), os.fstat(file.fileno()).st_size)
-    groups = list(catalog["trajectories"])
-    with TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory:
+    with Path(source).open("rb") as src, TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory:
+        before = os.fstat(src.fileno())
+        reader = ArchiveDirectory(src, remote=False)
+        entries = reader.catalog["trajectories"]
+        groups = list(entries)
         staged = Path(directory) / "staged.cndb"
         with h5py.File(staged, "x", userblock_size=fast.SIZE if fast_start else None) as out:
-            for i, name in enumerate(groups):
-                with closing(open_paged(source, remote=False, trajectory=name, annotations=False)) as view:
-                    if i == 0:
-                        _restore_tree(read_tree(view.catalog, view.read), out)
-                        out.attrs.update(format="cndb", format_version="4.0")
-                        if "Header" in out:
-                            out["Header"].attrs.update(format_version="4.0", indexed=False,
-                                                       frame_layout="packed", index_format="", index_dataset="")
-                        data = json.dumps(groups, separators=(",", ":")).encode("ascii")
-                        if name != "/" and len(data) <= 32768:
-                            out.attrs["_cndb_trajectories"] = np.bytes_(data)
-                    dest = out.create_group(name) if name != "/" else out
-                    _restore_tree(read_tree(view.entry, view.read), dest)
-                    series = view.series
-                    if series.missing_coordinate_rows is not None and "missing_coordinate_rows" not in dest.attrs:
-                        dest.attrs["missing_coordinate_rows"] = series.missing_coordinate_rows
-                    ids = np.fromiter((int(k.removeprefix("t_")) for k in view.frame_ids),
-                                      dtype="<i8", count=view.n_frames)
-                    table = dest.create_dataset("frame_ids", data=ids)
-                    if series.prefix:
-                        table.attrs["prefix"] = series.prefix
-                    dest.create_dataset("coordinates", (series.count, series.n, 3), dtype=series.dtype)
-            for name in groups:
+            _restore_tree(read_tree(reader.catalog, reader.read), out)
+            out.attrs.update(format="cndb", format_version="4.0")
+            if "Header" in out:
+                out["Header"].attrs.update(format_version="4.0", indexed=False,
+                                           frame_layout="packed", index_format="", index_dataset="")
+            data = json.dumps(groups, separators=(",", ":")).encode("ascii")
+            if groups != ["/"] and len(data) <= 32768:
+                out.attrs["_cndb_trajectories"] = np.bytes_(data)
+            # Keep frame tables together before allocating the contiguous cubes.
+            for name, entry in entries.items():
+                series = reader.binary_series(entry)
+                dest = out.create_group(name) if name != "/" else out
+                _restore_tree(read_tree(entry, reader.read), dest)
+                # The descriptor was counted from coordinates; copied hints can be stale.
+                count = series.missing_coordinate_rows
+                if count is not None and not np.array_equal(dest.attrs.get("missing_coordinate_rows"), count):
+                    dest.attrs["missing_coordinate_rows"] = count
+                ids = series.ids
+                if series.step:
+                    ids = series.first + np.arange(series.count, dtype="<i8") * series.step
+                table = dest.create_dataset("frame_ids", data=ids)
+                if series.prefix:
+                    table.attrs["prefix"] = series.prefix
+                dest.create_dataset("coordinates", (series.count, series.n, 3), dtype=series.dtype)
+            for name, entry in entries.items():
+                series = reader.binary_series(entry)
                 cube = out[name]["coordinates"]
-                with closing(open_paged(source, remote=False, trajectory=name, annotations=False)) as view:
-                    for row in range(view.n_frames):
-                        cube[row] = view.series.coordinates(row, None, None)
+                for row in range(series.count):
+                    cube[row] = series.coordinates(row, None, None)
         with h5py.File(staged, "r") as check:
             _check_archive(check, source, groups, True)
+        after = os.stat(source)
+        if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns):
+            raise CNDBFormatError("Source changed during native restoration.")
         if fast_start:
             fast.seal(staged)
         os.link(staged, output)

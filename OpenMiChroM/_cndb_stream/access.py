@@ -85,6 +85,12 @@ class ArchiveDirectory:
             raise CNDBFormatError("CNDB 5.0 does not support adaptive tiles.")
         return BinarySeries(entry, self.read, self.size)
 
+    def series_for(self, entry):
+        if self.magic in NATIVES:
+            return self.binary_series(entry)
+        from .hybrid import HybridSeries
+        return HybridSeries(entry, self.read, self.size)
+
 
 class ArchiveReader(ArchiveDirectory):
     index_cache_hit = False
@@ -102,11 +108,7 @@ class ArchiveReader(ArchiveDirectory):
             raise ValueError("Specify a trajectory present in this CNDB file.")
         self.current_trajectory = trajectory if self.trajectories else None
         self.entry = entries[trajectory]
-        if magic in NATIVES:
-            self.series = self.binary_series(self.entry)
-        else:
-            from .hybrid import HybridSeries
-            self.series = HybridSeries(self.entry, self.read, self.size)
+        self.series = self.series_for(self.entry)
         version = self.catalog.get("version", "5.0") if magic in NATIVES else "4.1"
         self.format_metadata = {"cndb_format": "cndb", "cndb_format_status": "supported",
                                 "cndb_format_version": version}

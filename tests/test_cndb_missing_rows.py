@@ -78,6 +78,33 @@ def test_repack_preserves_annotations_and_recomputes_per_track_counts(tmp_path):
             assert h5[key].attrs["missing_coordinate_rows"] == expected
 
 
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("actual", [0, 1])
+def test_restore_overrides_stale_per_track_hdf5_count(tmp_path, nested, actual):
+    source = tmp_path / "source"
+    name = "replica1_chr1" if nested else "/"
+    late = np.zeros((2, 3))
+    late[:actual] = np.nan
+    with h5py.File(source, "w") as h5:
+        h5.attrs.update(format="cndb", format_version="2.0")
+        track = h5.create_group(name) if nested else h5
+        track.attrs.update(missing_coordinate_rows=1 - actual, units="nm")
+        track["types"] = [b"A1", b"B1"]
+        frames = track.create_group("spatial_position") if nested else track
+        frames["1"] = np.ones((2, 3))
+        frames["2"] = late
+
+    native = C.repack(source, tmp_path / "native", version="5.0")
+    adaptive = C.repack(native, tmp_path / "adaptive", version="5.1")
+    assert counts(adaptive, name) == actual
+    restored = C.repack(adaptive, tmp_path / "restored", version="4.0")
+    with h5py.File(restored) as result, h5py.File(source) as original:
+        assert original[name].attrs["missing_coordinate_rows"] == 1 - actual
+        assert result[name].attrs["missing_coordinate_rows"] == actual
+        assert result[name].attrs["units"] == "nm"
+        assert result[name]["coordinates"][1].tobytes() == late.tobytes()
+
+
 def test_old_descriptors_are_unknown_and_bad_counts_are_rejected(tmp_path):
     path = tmp_path / "one.cndb"
     with C.writer(path, types=["B2"], version="5.0") as writer:

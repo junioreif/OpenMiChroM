@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from OpenMiChroM import CndbTools
-from OpenMiChroM._cndb_stream import archive, binary, metadata, transcode
+from OpenMiChroM._cndb_stream import archive, binary, hybrid, metadata, transcode
 from OpenMiChroM._cndb_stream.exceptions import CNDBFormatError
 from OpenMiChroM._cndb_stream.repack import repack_cndb
 
@@ -85,3 +85,51 @@ def test_paged_transcode_reuses_directories_and_verifies_all_tracks(tmp_path, mo
     with pytest.raises(CNDBFormatError, match="checksum"):
         CndbTools.repack(src, tmp_path / "bad", version="5.1")
     assert not (tmp_path / "bad").exists()
+
+
+def test_grouped_hdf5_repacking_reuses_directory_per_pass(tmp_path, monkeypatch):
+    h5py = pytest.importorskip("h5py")
+    source = tmp_path / "source"
+    with h5py.File(source, "w") as h5:
+        h5.attrs.update(format="cndb", format_version="2.0")
+        for i in range(40):
+            track = h5.create_group(f"replica{i}_chr1")
+            track["types"] = [b"A1", b"B1"]
+            frames = track.create_group("spatial_position")
+            for label in (3, 10, 24):
+                frames[f"t_{label}"] = np.full((2, 3), i + label, dtype=">f4")
+
+    directories = []
+    unpack = archive.unpack
+
+    def record(*args, **kwargs):
+        result = unpack(*args, **kwargs)
+        if "trajectories" in result:
+            directories.append(len(result.get("pages", ())))
+        return result
+
+    monkeypatch.setattr(archive, "unpack", record)
+    with monkeypatch.context() as limits:
+        limits.setattr(archive, "MAX_CATALOG", 6144)
+        native = repack_cndb(source, tmp_path / "native", version="5.1")
+        restored = repack_cndb(native, tmp_path / "restored", version="4.0")
+    packed = repack_cndb(restored, tmp_path / "hybrid", version="4.1")
+    # Each output gets a fresh verification pass; only native archives use pages.
+    assert len(directories) == 6
+    assert min(directories[:4]) > 1 and directories[4:] == [0, 0]
+    for path in (native, restored, packed):
+        data = CndbTools.read_frame(path, 24, trajectory="replica39_chr1")
+        assert data.tobytes() == np.full((2, 3), 63, dtype=">f4").tobytes()
+
+    # Keep a valid HDF5 layout and chunk map, but change the very last frame.
+    seal = hybrid.seal
+
+    def change_last(path):
+        with h5py.File(path, "r+") as h5:
+            h5["replica39_chr1/coordinates"][-1, 0, 0] = 0
+        seal(path)
+
+    monkeypatch.setattr(hybrid, "seal", change_last)
+    with pytest.raises(CNDBFormatError, match="Coordinate mismatch at replica39_chr1/t_24"):
+        repack_cndb(restored, tmp_path / "damaged", version="4.1")
+    assert not (tmp_path / "damaged").exists()
