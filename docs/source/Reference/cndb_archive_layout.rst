@@ -1,20 +1,20 @@
 =============================================
-CNDB 5.0 binary specification and 4.1 hybrid
+CNDB 5.0, 5.1 and the 4.1 hybrid format
 =============================================
 
-**Experimental profile, revision 2026-12-27.** The binary layout follows
-OpenMiChroM ``9adda69``; the simulation reporter was added in ``6ac2460``. The revision
-identifies this document, not a new signature or a released file version.
+**Format specification.** The original 5.0 layout follows
+OpenMiChroM ``9adda69``. Version 5.1 adds adaptive, lossless encoding
+and its own signature. New simulations write 5.1 by default.
 For use from Python see :doc:`cndb_stream`. The reader must inspect the
-bytes: both formats can have the same suffix. Only 4.1 embeds HDF5.
+bytes: all three formats can have the same suffix. Only 4.1 embeds HDF5.
 
 The file represents a completed trajectory or collection, not a stream of
 writes to a growing file. Publish only after closing the writer. Never
 combine ranges from different revisions of an object.
 
 For runnable examples, see
-`writing a trajectory <https://github.com/junioreif/OpenMiChroM/blob/cndb-next/Tutorials/write_indexed_cndb.ipynb>`_
-and `reading frames over HTTP <https://github.com/junioreif/OpenMiChroM/blob/cndb-next/Tutorials/stream_remote_cndb.ipynb>`_.
+`writing a trajectory <https://github.com/junioreif/OpenMiChroM/blob/main/Tutorials/write_indexed_cndb.ipynb>`_
+and `reading frames over HTTP <https://github.com/junioreif/OpenMiChroM/blob/main/Tutorials/stream_remote_cndb.ipynb>`_.
 
 **Implementation and credits.** The native layout uses NumPy, zlib and
 HTTP byte ranges. It does not embed HDF5 or require a Zarr store. The HDF5
@@ -367,7 +367,7 @@ with checked arithmetic; an empty shape has one element.
 OpenMiChroM simulation profile
 ------------------------------
 
-On ``cndb-next``, ``trajFormat="cndb"`` writes one native file per chain.
+``trajFormat="cndb"`` writes one native CNDB 5.1 file per chain.
 The first saved frame
 has ID 0; this is not the OpenMM integration step. Bead types and any
 supplied genomic intervals follow the order of beads in the chain.
@@ -455,12 +455,12 @@ restore a supported 4.0 copy; preserve the original for native provenance.
 Do not infer viewer compatibility from a file suffix or from support in
 the OpenMiChroM Python reader.
 
-CNDB 5.1: experimental adaptive tiles
+CNDB 5.1: adaptive tiles
 -------------------------------------
 
-This opt-in draft leaves the simulation default at 5.0. Use a separate
-output file; readers that support only 5.0 cannot open 5.1. The Python
-reader on this branch detects either version locally or over HTTP.
+Simulation reporters, snapshots and ``CndbTools.writer`` default to 5.1.
+Readers that support only 5.0 cannot open 5.1. The OpenMiChroM
+reader detects either version locally or over HTTP. Use a new file for conversions.
 
 .. code-block:: python
 
@@ -471,7 +471,7 @@ reader on this branch detects either version locally or over HTTP.
        print(traj.format_version, traj.frame_ids[:3])
    CndbTools.repack("trial.cndb", "compatible.cndb", version="5.0")
 
-For a new trajectory, pass ``version="5.1"`` to ``CndbTools.writer``.
+For older readers, pass ``version="5.0"`` to ``CndbTools.writer``.
 Native-to-native conversion verifies each frame, its labels and trajectory
 annotations before publishing the new file. Neither conversion nor reading
 requires a previous frame to predict coordinates.

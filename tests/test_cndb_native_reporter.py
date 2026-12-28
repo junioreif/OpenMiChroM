@@ -28,7 +28,7 @@ def test_native_chain_boundaries_and_annotations(tmp_path):
     path = tmp_path / "sample_1.cndb"
     with _range_server(path) as (url, requests):
         with CndbTools().load(url) as reader:
-            assert reader.types == ["B2", "NA"] and reader.format_version == "5.0"
+            assert reader.types == ["B2", "NA"] and reader.format_version == "5.1"
             np.testing.assert_equal(reader.genomic_positions, intervals[2:])
             assert reader.trajectory_annotations["attrs"]["is_ring"].item()
             xyz = reader.xyz(frames=[1, 0], beadSelection=[1, 0, 1])

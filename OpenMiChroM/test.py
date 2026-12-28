@@ -82,7 +82,7 @@ def _simulation(root, platform, threads):
         _require(trajectory.format_version == "2.0" and trajectory.indexed, "Expected indexed HDF5")
         _require(trajectory.xyz().shape == (3, 6, 3), "Reporter lost frames or beads")
         with CndbTools.open(root / "passive/native_0.cndb") as native:
-            _require(native.format_version == "5.0" and native.types == trajectory.types,
+            _require(native.format_version == "5.1" and native.types == trajectory.types,
                      "Native reporter lost its format or bead types")
             np.testing.assert_array_equal(native.xyz(), trajectory.xyz())
 
@@ -180,7 +180,7 @@ def _cndb(root, platform, threads):
         distance = np.linalg.norm(coordinates[:, :, None] - coordinates[:, None, :], axis=-1)
         expected = ((1 + np.tanh(3.22 * (1.78 - distance))) / 2).mean(axis=0)
         np.testing.assert_allclose(trajectory.traj2HiC(coordinates), expected)
-    for version in ("4.1", "5.0"):
+    for version in ("4.1", "5.0", "5.1"):
         copy = CndbTools.repack(path, root / f"archive-{version}.cndb", version=version)
         with CndbTools.open(copy) as archive:
             _require(archive.format_version == version, "Wrong archive version")
@@ -302,7 +302,7 @@ def _stream(root, platform, threads):
         _require(all(stop - start + 1 < path.stat().st_size for start, stop in requests),
                  "Streaming fetched the entire CNDB instead of partial ranges")
         print(f"HTTP ranges: sidecar {sidecar_requests}; embedded {len(requests) - sidecar_requests}")
-    for version, count in (("4.1", 3), ("5.0", 2)):
+    for version, count in (("4.1", 3), ("5.0", 2), ("5.1", 2)):
         # Leave enough space after the directory to exercise partial HTTP reads.
         archive = root / f"remote-{version}.cndb"
         sample = np.tile(coordinates, (1, 1024, 1))

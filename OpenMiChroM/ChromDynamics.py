@@ -1481,7 +1481,7 @@ class MiChroM:
                 The file name for saving trajectory data. If `None`, defaults to `self.name`.
                 (Default: `None`)
             trajFormat (str, optional):
-                Use `'cndb'` (default) for a native CNDB 5 archive per
+                Use `'cndb'` (default) for a native CNDB 5.1 archive per
                 chain. Call `closeTrajectory()` after the last run to finalize
                 the files. Other options: `'cndb-hdf5'`, `'swb'`, `'ndb'`, `'pdb'`, `'gro'`, `'xyz'`.
                 (Default: `'cndb'`)
@@ -2274,7 +2274,7 @@ class MiChroM:
                 - `'pdb'`: Protein Data Bank format.
                 - `'gro'`: GROMACS GRO format.
                 - `'ndb'`: Nucleome Data Bank format.
-                - `'cndb'`: Native CNDB 5, one finalized .cndb file per chain.
+                - `'cndb'`: Native CNDB 5.1, one finalized .cndb file per chain.
                 (Default: `'gro'`)
         """
         

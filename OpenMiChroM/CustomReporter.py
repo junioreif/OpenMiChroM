@@ -24,7 +24,7 @@ class SaveStructure(StateDataReporter):
     """
     Custom OpenMM reporter to save the 3D positions of beads during simulation.
 
-    Use cndb for native CNDB 5 or cndb-hdf5 for older HDF5 tools.
+    Use cndb for native CNDB 5.1 or cndb-hdf5 for older HDF5 tools.
     Close the reporter after the last frame to finish the archive.
 
     Args:

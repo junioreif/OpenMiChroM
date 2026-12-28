@@ -129,7 +129,7 @@ def test_cpu_simulation_reporting_and_structure_exports(tmp_path: Path):
     with CndbTools().load(output / "trajectory_0.cndb") as trajectory:
         assert trajectory.format_version == "2.0" and trajectory.indexed
         with CndbTools.open(output / "default_0.cndb") as default:
-            assert default.format_version == "5.0" and default.indexed
+            assert default.format_version == "5.1" and default.indexed
             np.testing.assert_array_equal(default.xyz(), trajectory.xyz())
         with CndbTools.open(output / "legacy_0.cndb") as legacy:
             assert legacy.format_version == "2.0" and not legacy.indexed
@@ -138,7 +138,7 @@ def test_cpu_simulation_reporting_and_structure_exports(tmp_path: Path):
         assert trajectory.Nbeads == 8
         assert trajectory.xyz().shape == (2, 8, 3)
         with CndbTools.open(output / "native_0.cndb") as native:
-            assert native.format_version == "5.0" and native.indexed
+            assert native.format_version == "5.1" and native.indexed
             assert native.frame_ids == trajectory.frame_ids
             assert native.types == trajectory.types
             assert native.xyz().dtype == trajectory.xyz().dtype
@@ -149,7 +149,7 @@ def test_cpu_simulation_reporting_and_structure_exports(tmp_path: Path):
             np.testing.assert_array_equal(page["children"]["simulation_step"]["data"], [1, 2])
             np.testing.assert_allclose(page["children"]["time"]["data"], [0.01, 0.02])
         with CndbTools.open(output / "one_0.cndb") as snapshot:
-            assert snapshot.format_version == "5.0"
+            assert snapshot.format_version == "5.1"
             np.testing.assert_array_equal(snapshot.xyz(), trajectory.xyz(frames=[1]))
 
     # Exercise the supported NDB auto-conversion against the actual current

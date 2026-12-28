@@ -48,7 +48,7 @@ def simulation_files(prefix, chains, types, positions, interval, dtype, metadata
                 region = slice(chain[0], chain[1] + 1)
                 annotate = partial(_annotate, i, chain, interval, times, steps) if metadata else None
                 stream = stack.enter_context(writer(
-                    Path(directory) / path.name, types=types[region], version="5.0", dtype=dtype,
+                    Path(directory) / path.name, types=types[region], version="5.1", dtype=dtype,
                     genomic_positions=None if positions is None else positions[region],
                     _report=annotate, _buffer_limit=budget,
                 ))

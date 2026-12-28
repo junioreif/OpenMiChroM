@@ -31,8 +31,8 @@ specific exceptions from ``OpenMiChroM._cndb_stream``.
 Save a simulation as native CNDB 5
 ===================================
 
-On the ``cndb-next`` branch, the usual ``trajFormat="cndb"`` now writes
-native CNDB 5. You can also omit the format. Use a new output name for
+The usual ``trajFormat="cndb"`` writes
+native CNDB 5.1. You can also omit the format. Use a new output name for
 each simulation. Close the trajectory once, after the last call to ``run``:
 
 .. code-block:: python
@@ -140,6 +140,7 @@ Create a separate, verified copy. Use new file names for the outputs:
    CndbTools.repack("run.cndb", "run-4.cndb", version="4.0")
    CndbTools.repack("run.cndb", "run-41.cndb", version="4.1")
    CndbTools.repack("run.cndb", "run-5.cndb", version="5.0")
+   CndbTools.repack("run.cndb", "run-51.cndb", version="5.1")
 
 * **2.1** keeps the individual frame datasets and adds a compressed
   ``_cndb_offsets`` table per trajectory (or at the root). Its two uint64
@@ -164,19 +165,23 @@ Create a separate, verified copy. Use new file names for the outputs:
   compressed blocks of at most 1,600 beads. The directory gives the size
   of each block's slot, so the reader can jump directly to a frame. A
   contiguous selection only reads the slots it intersects.
+* **5.1** chooses a lossless encoding separately for each block, including
+  blocks with unobserved positions. It preserves coordinate precision and
+  direct frame access. A 5.0-only reader needs a 5.0 copy.
 
 All versions preserve numeric IDs and ``t_`` labels. Readers that expect
 separate datasets for each frame need an update for 3.0 and later.
 Opening 4.1 with an HDF5 library does not by itself give an older CNDB
 application support for the new layout. To recover an ordinary packed
-HDF5 file from a 5.0 archive, use:
+HDF5 file from a native archive, use:
 
 .. code-block:: python
 
    CndbTools.repack("run-5.cndb", "restored.cndb", version="4.0")
 
-To write one trajectory, use ``CndbTools.writer``. Specify the final count
-for HDF5 (4.0, the default, or 4.1). For native 5.0, you can omit
+``CndbTools.writer`` defaults to 5.1. Set ``version="4.0"`` for uncompressed
+HDF5 or ``version="4.1"`` for the hybrid layout. Both require ``n_frames``.
+``fast_start=True`` selects 4.0 when no version is given. Native 5.0 and 5.1 can omit
 ``n_frames`` if the simulation length is unknown.
 IDs must increase but need not be consecutive. Each frame must have the same
 shape and float32 or float64 dtype. The file appears only on successful close:
@@ -206,7 +211,7 @@ frames. The file is ready for streaming when the context manager closes.
    from OpenMiChroM import CndbTools
 
    xyz = np.array([[0, 0, 0], [1, 0, 0]], dtype="float32")
-   with CndbTools.writer("chr1.cndb", types=["A1", "B2"], version="5.0") as out:
+   with CndbTools.writer("chr1.cndb", types=["A1", "B2"], version="5.1") as out:
        out.write(10, xyz)
        out.write(20, xyz + 1)
    frame = CndbTools.read_frame("chr1.cndb", 20)
@@ -307,7 +312,7 @@ the HDF5 file, not all coordinates or annotations. Programs that expect an
 HDF5 signature at byte zero may not recognize the prefix. For irregular IDs,
 large directories, or older readers, omit ``fast_start``.
 
-Reading and writing 4.1 and 5.0
+Reading and writing 4.1 and 5.x
 --------------------------------
 
 Keep the same ``open()``, ``load()``, ``xyz()`` and ``read_frame()`` calls.
@@ -326,16 +331,16 @@ For typical frames on a range-capable server without redirects:
    * - 4.1
      - 3 requests
      - 1 request
-   * - 5.0
+   * - 5.0 and 5.1
      - 2 requests with regular IDs, 3 with irregular IDs
      - 1 request
 
 These counts assume a full frame or one contiguous bead range fitting a
-64 MiB response and an inline directory. A large 5.0 directory adds one
+64 MiB response and an inline directory. A large native directory adds one
 request for the selected descriptor page. Opening with annotations, redirects, or requesting
 multiple disjoint regions can require more requests. 4.0 fast start can
 read exactly the selected coordinate bytes; 4.1 decompresses the entire
-frame even for a small region. In 5.0, no previous frame is needed to
+frame even for a small region. In 5.x, no previous frame is needed to
 decode a block. Differences are computed on integer bit patterns, without
 rounding the original floats. A block is stored raw if compression would
 not reduce its size.

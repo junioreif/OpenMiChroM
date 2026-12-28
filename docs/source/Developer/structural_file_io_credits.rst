@@ -41,7 +41,7 @@ CNDB streaming: tools and developers
   See NumPy's `citation guidance <https://numpy.org/citing-numpy/>`_ when
   reporting work that relies on it.
 
-The experimental :doc:`CNDB 5.0 binary format </Reference/cndb_archive_layout>`
+The :doc:`CNDB 5.x binary format </Reference/cndb_archive_layout>`
 uses its own directory, slot addressing and lossless coordinate transform.
 It uses NumPy and Python's ``zlib`` and ``http.client``; it does not use an
 HDF5 object index, Pyfive or a Zarr store to decode native blocks.

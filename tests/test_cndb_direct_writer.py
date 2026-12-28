@@ -1,4 +1,6 @@
 """Incremental, lossless CNDB 4.0 creation."""
+from functools import partial
+
 import h5py
 import numpy as np
 import pytest
@@ -6,7 +8,7 @@ import pytest
 from OpenMiChroM import CndbTools
 from OpenMiChroM._cndb_stream.layout import remote_catalog
 
-writer = CndbTools.writer
+writer = partial(CndbTools.writer, version="4.0")
 
 
 @pytest.mark.parametrize("name,dtype", [(None, "<f4"), ("chr1", ">f8")])

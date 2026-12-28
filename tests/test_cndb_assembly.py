@@ -240,13 +240,27 @@ for path in ("trial", "back"):
     subprocess.run([sys.executable, "-B", "-c", code], check=True, cwd=tmp_path, env=env)
 
 
+@pytest.mark.parametrize("count", [None, 2])
+def test_writer_defaults_to_adaptive_native(tmp_path, count):
+    path = tmp_path / "default.cndb"
+    xyz = np.array([[1.0, -0.0, 2.0], [np.nan] * 3], dtype="<f8")
+    with C.writer(path, types=["A1", "B1"], n_frames=count) as out:
+        out.write(1, xyz)
+        out.write(7, xyz[::-1])
+    with C.open(path) as result:
+        assert result.format_version == "5.1"
+        assert result.frame_ids == ["1", "7"]
+        assert result.types == ["A1", "B1"]
+        assert result.xyz().tobytes() == np.stack([xyz, xyz[::-1]]).tobytes()
+
+
 def test_unknown_count_errors_and_cleanup(tmp_path):
     with pytest.raises(ValueError, match="at least one"):
         with C.writer(tmp_path / "empty", types=["A1"], version="5.0"):
             pass
     assert not (tmp_path / "empty").exists()
     with pytest.raises(TypeError, match="n_frames"):
-        with C.writer(tmp_path / "missing", types=["A1"]):
+        with C.writer(tmp_path / "missing", types=["A1"], version="4.0"):
             pass
     assert not (tmp_path / "missing").exists()
 

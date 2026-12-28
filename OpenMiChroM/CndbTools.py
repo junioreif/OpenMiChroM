@@ -706,7 +706,7 @@ class cndbTools:
 
     @staticmethod
     def repack(source, output, *, version, compression=None, fast_start=False):
-        """Make a verified 2.1, 3.0, 4.0, 4.1, 5.0 or experimental 5.1 copy without replacing a file."""
+        """Make a verified 2.1, 3.0, 4.0, 4.1, 5.0 or 5.1 copy without replacing a file."""
         from ._cndb_stream.repack import repack_cndb
         return repack_cndb(source, output, version=version, compression=compression, fast_start=fast_start)
 
@@ -737,14 +737,17 @@ class cndbTools:
 
     @staticmethod
     def writer(output, *, types, n_frames=None, genomic_positions=None, trajectory=None, dtype=None,
-               fast_start=False, version="4.0"):
+               fast_start=False, version=None):
         """Write CNDB 4.0, hybrid 4.1 or native 5.x one frame at a time.
 
-        Call ``write(frame_id, xyz)`` in order. Native 5.x can omit n_frames.
+        Call ``write(frame_id, xyz)`` in order. The default is native 5.1.
+        Set fast_start=True for HDF5 4.0. Native 5.x can omit n_frames.
         The file is published on successful close, not while the run is live.
         Coordinate precision is inferred from the first frame unless specified.
         """
         from ._cndb_stream.direct_writer import writer
+        if version is None:
+            version = "4.0" if fast_start else "5.1"
         return writer(output, types=types, n_frames=n_frames, genomic_positions=genomic_positions,
                       trajectory=trajectory, dtype=dtype, fast_start=fast_start, version=version)
 
