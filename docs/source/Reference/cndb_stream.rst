@@ -340,7 +340,7 @@ decode a block. Differences are computed on integer bit patterns, without
 rounding the original floats. A block is stored raw if compression would
 not reduce its size.
 
-For a sequence of remote native frames, use the stored labels in file order:
+For local files and URLs in CNDB 4.1, 5.0 or 5.1, use stored labels in file order:
 
 .. code-block:: python
 
@@ -348,9 +348,10 @@ For a sequence of remote native frames, use the stored labels in file order:
        xyz = reader.xyz(frames=reader.frame_ids[:500])
        print(reader.stream_stats()["coordinate_range_requests"])
 
-Adjacent slots share an HTTP request up to 4 MiB. A single larger frame
-can still be read. The reader does not bridge gaps between selected tiles
-or reorder frames. Use ``batch_frames=16`` to limit each request to 16 frames,
+Physically adjacent HDF5 chunks (4.1) or native slots (5.x) share a file
+read or HTTP request up to 4 MiB. A single larger frame can still be read.
+The reader does not bridge gaps between selected tiles or reorder frames.
+Use ``batch_frames=16`` to limit each read to 16 frames,
 or ``batch_frames=1`` to disable grouping. This limits transfer buffers, not
 the size of the returned array.
 

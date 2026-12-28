@@ -205,6 +205,11 @@ fields below are required unless marked conditional or optional.
      - Exactly one layout. The coordinate volume must fit in the file.
    * - ``metadata``
      - Stored annotation span, including when the tree is empty.
+   * - ``missing_coordinate_rows`` (optional)
+     - Number of XYZ rows with three NaNs across this trajectory, an
+       integer from 0 to ``count * beads``. Use this count in preference
+       to file-wide annotations. If omitted (e.g. in older files), the
+       count is unknown: a complete first frame does not rule out gaps.
    * - ``identity``, ``source_trajectory``, ``chain_index``
      - Optional provenance fields, specified below.
 
@@ -402,7 +407,7 @@ the spans from the file being read.
      "trajectories": {
        "/": {
          "first": 10, "step": 10, "count": 3, "prefix": "",
-         "beads": 2, "dtype": "<f4",
+         "beads": 2, "dtype": "<f4", "missing_coordinate_rows": 0,
          "offset": 32768, "slots": [32],
          "metadata": [32864, 118]
        }

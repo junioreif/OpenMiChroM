@@ -46,12 +46,10 @@ def open_paged(source, *, remote, trajectory=None, timeout=30, frames=None,
         return reader
 
 
-class ArchiveReader:
-    index_cache_hit = False
-    indexed = True
-    closed = False
+class ArchiveDirectory:
+    """Bounded directory and descriptor-page reader for one open handle."""
 
-    def __init__(self, handle, remote, trajectory, frames, annotations, started, *, inspect_only=False):
+    def __init__(self, handle, remote):
         self.file = handle if remote else None
         self.handle = handle
         self.size = handle.size if remote else handle.seek(0, 2)
@@ -60,8 +58,42 @@ class ArchiveReader:
         else:
             handle.seek(0)
             page = handle.read(2 * SIZE)
-        magic, self.catalog = read_directory(page, self.size, self.read)
-        self.minimum = NATIVE_SIZE if magic in NATIVES else SIZE
+        self.magic, self.catalog = read_directory(page, self.size, self.read)
+        self.minimum = NATIVE_SIZE if self.magic in NATIVES else SIZE
+
+    def read(self, offset, length, limit=MAX_PAGE):
+        check_span(offset, length, self.size, limit)
+        if offset < self.minimum:
+            raise CNDBFormatError("CNDB payload overlaps the directory.")
+        if self.file is not None:
+            end = offset + length
+            if length <= MAX_PAGE:
+                return self.file.fetch(offset, end)
+            return b"".join(self.file.fetch(p, min(end, p + MAX_PAGE))
+                            for p in range(offset, end, MAX_PAGE))
+        self.handle.seek(offset)
+        data = self.handle.read(length)
+        if len(data) != length:
+            raise CNDBFormatError("Incomplete CNDB file.")
+        return data
+
+    def binary_series(self, entry):
+        from .binary import BinarySeries
+        if self.magic not in NATIVES or not isinstance(entry, dict):
+            raise CNDBFormatError("Expected a native CNDB trajectory.")
+        if self.magic != ADAPTIVE and "codec" in entry:
+            raise CNDBFormatError("CNDB 5.0 does not support adaptive tiles.")
+        return BinarySeries(entry, self.read, self.size)
+
+
+class ArchiveReader(ArchiveDirectory):
+    index_cache_hit = False
+    indexed = True
+    closed = False
+
+    def __init__(self, handle, remote, trajectory, frames, annotations, started, *, inspect_only=False):
+        super().__init__(handle, remote)
+        magic = self.magic
         entries = self.catalog["trajectories"]
         self.trajectories = [] if "/" in entries else list(entries)
         if trajectory is None and len(entries) == 1:
@@ -71,10 +103,7 @@ class ArchiveReader:
         self.current_trajectory = trajectory if self.trajectories else None
         self.entry = entries[trajectory]
         if magic in NATIVES:
-            from .binary import BinarySeries
-            if magic != ADAPTIVE and "codec" in self.entry:
-                raise CNDBFormatError("CNDB 5.0 does not support adaptive tiles.")
-            self.series = BinarySeries(self.entry, self.read, self.size)
+            self.series = self.binary_series(self.entry)
         else:
             from .hybrid import HybridSeries
             self.series = HybridSeries(self.entry, self.read, self.size)
@@ -123,22 +152,6 @@ class ArchiveReader:
                     or (self.genomic_positions is not None and self.genomic_positions.shape != (self.n_beads, 2))):
                 raise CNDBFormatError("Annotation shape does not match CNDB bead count.")
 
-    def read(self, offset, length, limit=MAX_PAGE):
-        check_span(offset, length, self.size, limit)
-        if offset < self.minimum:
-            raise CNDBFormatError("CNDB payload overlaps the directory.")
-        if self.file is not None:
-            end = offset + length
-            if length <= MAX_PAGE:
-                return self.file.fetch(offset, end)
-            return b"".join(self.file.fetch(p, min(end, p + MAX_PAGE))
-                            for p in range(offset, end, MAX_PAGE))
-        self.handle.seek(offset)
-        data = self.handle.read(length)
-        if len(data) != length:
-            raise CNDBFormatError("Incomplete CNDB file.")
-        return data
-
     def get_coordinates(self, frame, start=None, stop=None):
         if self.closed:
             raise ValueError("Cannot read a closed CNDB.")
@@ -147,7 +160,7 @@ class ArchiveReader:
         self.data_bytes_read += self.bytes_read - before
         return result
 
-    def iter_native_frames(self, frames, start, stop, batch_frames):
+    def iter_archive_frames(self, frames, start, stop, batch_frames):
         """Yield coordinates, wire bytes attributed to this row and range count."""
         for offset, length, batch in self.series.batches(frames, start, stop, batch_frames):
             if self.closed:

@@ -707,12 +707,6 @@ class cndbTools:
     @staticmethod
     def repack(source, output, *, version, compression=None, fast_start=False):
         """Make a verified 2.1, 3.0, 4.0, 4.1, 5.0 or experimental 5.1 copy without replacing a file."""
-        if version in ("5.0", "5.1") and not fast_start and (compression is None or compression):
-            from ._cndb_stream.access import archive_path
-            from ._cndb_stream.archive import NATIVES
-            if archive_path(source, NATIVES):
-                from ._cndb_stream.transcode import transcode
-                return transcode(source, output, version)
         from ._cndb_stream.repack import repack_cndb
         return repack_cndb(source, output, version=version, compression=compression, fast_start=fast_start)
 
@@ -874,9 +868,9 @@ class cndbTools:
         R"""
         Get the selected beads' 3D position from a **cndb** or **ndb** for multiple frames.
 
-        Remote native CNDB reads combine adjacent frame ranges up to 4 MiB.
-        Set `batch_frames` to a positive integer to cap frames per request,
-        or to 1 to disable batching. Single-frame and local reads are unchanged.
+        Local and remote CNDB 4.1 and 5.x reads combine adjacent ranges up
+        to 4 MiB. Set `batch_frames` to a positive integer to cap frames
+        per read, or to 1 to disable batching. Single-frame reads are unchanged.
         
         Args:
             frames (list, required):
@@ -964,8 +958,9 @@ class cndbTools:
             transferred_rows = sum(stop - start for start, stop in ranges)
             planned_transferred_bytes = transferred_rows * 3 * itemsize
             # Compressed wire bytes may be smaller than the decoded selection.
-            if self.is_remote and self.format_version in ("4.1", "5.0", "5.1"):
-                transferred_bytes = measured_transferred_bytes
+            if self.format_version in ("4.1", "5.0", "5.1"):
+                # Keep local selection statistics in decoded bytes, irrespective of batching.
+                transferred_bytes = measured_transferred_bytes if self.is_remote else planned_transferred_bytes
             else:
                 transferred_bytes = max(planned_transferred_bytes, measured_transferred_bytes)
             requested_bytes = requested_rows * 3 * itemsize
@@ -990,10 +985,10 @@ class cndbTools:
 
     def _stream_frames(self, frames, ranges, batch_frames):
         reader = getattr(self._stream_backend, "traj", None)
-        if (self.is_remote and self.format_version in ("5.0", "5.1") and len(ranges) == 1
+        if (hasattr(reader, "iter_archive_frames") and len(ranges) == 1
                 and len(frames) > 1 and batch_frames != 1):
             start, stop = ranges[0]
-            yield from reader.iter_native_frames(frames, start, stop, batch_frames)
+            yield from reader.iter_archive_frames(frames, start, stop, batch_frames)
             return
         for frame in frames:
             before = self.stream_data_bytes_read

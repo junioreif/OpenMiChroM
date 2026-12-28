@@ -4,16 +4,17 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import h5py
 import numpy as np
 
 from .exceptions import CNDBFormatError
-from .layout import Layout, child, format_info, frame_name, packed, trajectory_names
 
 _RESERVED = {"_index", "_cndb_offsets", "coordinates", "frame_ids", "spatial_position"}
 
 
 def _copy_metadata(source, dest, skip, seen):
+    import h5py
+    from .layout import child
+
     for k, v in source.attrs.items():
         if k != "_index_offset":
             if isinstance(v, h5py.Reference) or h5py.check_dtype(ref=source.attrs.get_id(k).dtype):
@@ -43,6 +44,8 @@ def _fill_cube(layout, cube):
 
 
 def _frame_info(layout):
+    from .layout import frame_name
+
     ids = layout.ids
     if layout.cube is not None:
         if layout.cube.attrs or set(layout.group["frame_ids"].attrs) - {"prefix"}:
@@ -64,6 +67,8 @@ def _frame_info(layout):
 
 
 def _write(layout, dest, version, compression):
+    import h5py
+
     prefix, numbers = _frame_info(layout)
     ids = layout.ids
     nested = dest.name != "/"
@@ -112,6 +117,9 @@ def _write(layout, dest, version, compression):
 
 def _source_layout(src):
     """Validate the entire input before reserving HDF5 field names for conversion."""
+    import h5py
+    from .layout import child, format_info, frame_name, packed, trajectory_names
+
     metadata = format_info(src)
     old = packed(metadata)
     reserved = _RESERVED | ({"_cndb_chunks"} if metadata["cndb_format_version"] == "4.1" else set())
@@ -133,7 +141,9 @@ def _source_layout(src):
 
 def repack_cndb(source, output, *, version, compression=None, fast_start=False):
     """Write a verified copy. CNDB 3.0 defaults to gzip; 4.0 requires contiguous storage."""
-    from . import fast_start as fast
+    from .access import archive_path
+    from .archive import NATIVES
+
     if fast_start and version != "4.0":
         raise ValueError("Fast start is available only for CNDB 4.0.")
     if version not in ("2.1", "3.0", "4.0", "4.1", "5.0", "5.1"):
@@ -147,12 +157,19 @@ def repack_cndb(source, output, *, version, compression=None, fast_start=False):
     output = Path(output)
     if os.path.lexists(output):
         raise FileExistsError(output)
-    from .archive import NATIVES
-    with Path(source).open("rb") as probe:
-        if probe.read(8) in NATIVES:
-            if version != "4.0":
-                raise ValueError("Use version='4.0' to restore a native archive to HDF5 first.")
-            return _restore_binary(source, output, fast_start)
+    if archive_path(source, NATIVES):
+        if version in ("5.0", "5.1"):
+            from .transcode import transcode
+            return transcode(source, output, version)
+        if version != "4.0":
+            raise ValueError("Use version='4.0' to restore a native archive to HDF5 first.")
+        return _restore_binary(source, output, fast_start)
+
+    # Native conversion needs neither h5py nor the HDF5 layout helpers.
+    import h5py
+    from . import fast_start as fast
+    from .layout import Layout, frame_name
+
     with TemporaryDirectory(dir=output.parent, prefix=".cndb-") as directory, h5py.File(source, "r") as src:
         staged = Path(directory) / "staged.cndb"
         names, old, reserved = _source_layout(src)
@@ -241,6 +258,7 @@ def _frames(layout):
 
 def _check_archive(src, staged, groups, old):
     from .access import open_paged
+    from .layout import Layout
     for name in groups:
         layout = Layout(src[name], old)
         reader = open_paged(staged, remote=False, trajectory=name, annotations=False)
@@ -258,7 +276,9 @@ def _check_archive(src, staged, groups, old):
 
 def _snapshot(obj, skip, seen, depth=0):
     """Snapshot only self-contained data; never follow external or shared links."""
+    import h5py
     from .archive import MAX_PAGE
+    from .layout import child
     address = h5py.h5o.get_info(obj.id).addr
     if address in seen or depth > 32:
         raise CNDBFormatError("Cannot copy cyclic, shared or excessively nested metadata.")
@@ -308,6 +328,7 @@ def _encode_series(layout, stream, numbers, prefix, *, adaptive=False):
 
 def _write_binary(src, path, names, old, reserved, version):
     from .archive import ADAPTIVE, NATIVE, NATIVE_SIZE, write_directory
+    from .layout import Layout
     from .metadata import group, write_tree
     catalog = {"trajectories": {}}
     seen = set()
@@ -346,6 +367,7 @@ def _restore_tree(tree, dest):
 
 def _restore_binary(source, output, fast_start):
     """Return to conventional HDF5, with the same values, IDs and annotations."""
+    import h5py
     from contextlib import closing
     from . import fast_start as fast
     from .access import open_paged
@@ -372,6 +394,8 @@ def _restore_binary(source, output, fast_start):
                     dest = out.create_group(name) if name != "/" else out
                     _restore_tree(read_tree(view.entry, view.read), dest)
                     series = view.series
+                    if series.missing_coordinate_rows is not None and "missing_coordinate_rows" not in dest.attrs:
+                        dest.attrs["missing_coordinate_rows"] = series.missing_coordinate_rows
                     ids = np.fromiter((int(k.removeprefix("t_")) for k in view.frame_ids),
                                       dtype="<i8", count=view.n_frames)
                     table = dest.create_dataset("frame_ids", data=ids)

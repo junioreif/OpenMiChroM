@@ -24,6 +24,7 @@ ARCHIVES = (HYBRID, *NATIVES)
 NATIVE_SIZE = 2 * SIZE
 HEADER = struct.Struct("<8sQII")
 MAX_FRAME = 64 * 1024**2
+MAX_BATCH_BYTES = 4 * 1024**2
 MAX_PAGE = 64 * 1024**2
 MAX_CATALOG = 2 * 1024**2
 FLOATS = ("<f4", ">f4", "<f8", ">f8")
@@ -278,3 +279,33 @@ class Series:
         if self.step:
             return [self.prefix + str(self.first + r * self.step) for r in rows]
         return [self.prefix + str(int(self.ids[r])) for r in rows]
+
+    def batches(self, frames, begin, end, max_frames):
+        """Group physically adjacent CNDB chunks or tile ranges in request order."""
+        batch, base, length = [], 0, 0
+        for key in frames:
+            row = self.row(key)
+            offset, size, bounds = self._batch_span(row, begin, end)
+            if batch and (offset != base + length or length + size > MAX_BATCH_BYTES
+                          or len(batch) == max_frames):
+                yield base, length, batch
+                batch, length = [], 0
+            if not batch:
+                base = offset
+            batch.append((row, size, bounds))
+            length += size
+        if batch:
+            yield base, length, batch
+
+    def read_batch(self, offset, length, batch, begin, end):
+        # A single large frame still uses its original format-specific limit.
+        if len(batch) == 1:
+            row, size, _ = batch[0]
+            yield self.coordinates(row, begin, end), size, 1
+            return
+        packed = memoryview(self.read(offset, length, limit=MAX_BATCH_BYTES))
+        cursor = 0
+        for row, size, bounds in batch:
+            coords = self._unpack(packed[cursor:cursor + size], row, begin, end, bounds)
+            yield coords, size, int(cursor == 0)
+            cursor += size

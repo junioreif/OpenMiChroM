@@ -93,11 +93,18 @@ class HybridSeries(Series):
                 or np.any(self.sizes > size - self.offsets)):
             raise CNDBFormatError("Invalid physical chunk position.")
 
+    def _batch_span(self, row, begin, end):
+        # HDF5 stores one compressed chunk per frame, even for bead subsets.
+        return int(self.offsets[row]), int(self.sizes[row]), None
+
     def coordinates(self, row, start, stop):
         begin, end, _ = slice(start, stop).indices(self.n)
         if begin >= end:
             return np.empty((0, 3), dtype=self.dtype)
         payload = self.read(int(self.offsets[row]), int(self.sizes[row]), limit=MAX_FRAME + 65536)
+        return self._unpack(payload, row, begin, end, None)
+
+    def _unpack(self, payload, row, begin, end, bounds):
         # Undo the HDF5 filter pipeline in reverse order (gzip, then shuffle).
         raw = inflate(payload, self.frame_size)
         if len(raw) != self.frame_size:

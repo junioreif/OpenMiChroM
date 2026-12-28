@@ -10,7 +10,6 @@ from .archive import MAX_FRAME, NATIVE_SIZE, Series, check_span, describe, infla
 from .exceptions import CNDBFormatError
 
 MAX_BEADS = 1600
-MAX_BATCH_BYTES = 4 * 1024**2
 _BLOCK = struct.Struct("<II")  # payload bytes, CRC32 bound to frame and tile
 
 
@@ -76,8 +75,16 @@ class TileWriter:
         self.windows = []
         self.buffer = SpooledTemporaryFile(max_size=buffer_limit, dir=directory)
         self.rows = 0
+        self.missing_coordinate_rows = 0
 
     def append(self, data):
+        # A missing locus has three NaNs, regardless of sign or NaN payload.
+        # Dense trajectories only need the X column checked. Never alter XYZ.
+        missing = np.isnan(data[:, 0])
+        if missing.any():
+            missing &= np.isnan(data[:, 1])
+            missing &= np.isnan(data[:, 2])
+            self.missing_coordinate_rows += int(np.count_nonzero(missing))
         if self.rows % self.span == 0:
             # Merge neighboring maxima, keeping at most 64 small vectors even
             # when the simulation length is unknown at the first write.
@@ -114,6 +121,7 @@ class TileWriter:
 
     def finish(self, output, values, prefix, n, dtype):
         entry = describe(values, prefix, n, dtype)
+        entry["missing_coordinate_rows"] = self.missing_coordinate_rows
         if self.adaptive:
             entry["codec"] = "adaptive"
         if self.rows != entry["count"]:
@@ -152,6 +160,11 @@ class BinarySeries(Series):
 
     def __init__(self, entry, read, size):
         super().__init__(entry)
+        self.missing_coordinate_rows = entry.get("missing_coordinate_rows")
+        if "missing_coordinate_rows" in entry:
+            count = self.missing_coordinate_rows
+            if type(count) is not int or not 0 <= count <= self.n * self.count:
+                raise CNDBFormatError("Invalid missing coordinate row count.")
         self.adaptive = "codec" in entry
         if self.adaptive:
             if entry["codec"] != "adaptive":
@@ -211,33 +224,8 @@ class BinarySeries(Series):
         offset = self.offset + base + (row - start_row) * bounds[-1] + bounds[first]
         return offset, bounds[last + 1] - bounds[first], bounds
 
-    def batches(self, frames, begin, end, max_frames):
-        """Group adjacent slots only. Labels need not be consecutive integers."""
-        first, last = begin // self.width, (end - 1) // self.width
-        batch, base, length = [], 0, 0
-        for key in frames:
-            row = self.row(key)
-            offset, size, bounds = self._span(row, first, last)
-            if batch and (offset != base + length or length + size > MAX_BATCH_BYTES
-                          or len(batch) == max_frames):
-                yield base, length, batch
-                batch, length = [], 0
-            if not batch:
-                base = offset
-            batch.append((row, size, bounds))
-            length += size
-        if batch:
-            yield base, length, batch
-
-    def read_batch(self, offset, length, batch, begin, end):
-        # A single large frame still uses the original per-frame size limit.
-        limit = MAX_BATCH_BYTES if len(batch) > 1 else MAX_FRAME + len(batch[0][2]) * _BLOCK.size
-        packed = memoryview(self.read(offset, length, limit=limit))
-        cursor = 0
-        for row, size, bounds in batch:
-            coords = self._unpack(packed[cursor:cursor + size], row, begin, end, bounds)
-            yield coords, size, int(cursor == 0)
-            cursor += size
+    def _batch_span(self, row, begin, end):
+        return self._span(row, begin // self.width, (end - 1) // self.width)
 
     def coordinates(self, row, start, stop, *, check_only=False):
         begin, end, _ = slice(start, stop).indices(self.n)
